@@ -13,32 +13,56 @@ If you just want to see how it works first, there's a 10-task demo pack built in
 
 ## What you get
 
-Here's a real receipt from a run on [pathe](https://github.com/unjs/pathe), with 2 tasks and 1 attempt each:
+Here are two real receipts. Both compare Claude Opus 5.5 at high effort, the kind of setup you might be using today, against the much cheaper DeepSeek V4.1 Flash 1214 at max effort, both through OpenRouter, with 2 tasks and 1 attempt per task.
+
+### On someone else's repository
+
+These tasks came from [pathe](https://github.com/unjs/pathe), an open-source path library. model-fit turned two real bug fixes from its history into tasks, with no hand-written setup:
 
 ```
-Receipt for run run-20261217-123844 (2026-12-17)
+Receipt for run run-20261221-135825 (2026-12-21)
 
-  deepseek-1214@high                 solved 2/2 (100.0%)  $0.0313 per success
-  codex.gpt-6-luna@low               solved 1/2 (50.0%)  cost unknown (subscription)
+  opus-5.5@high                      solved 1/2 (50.0%)  $0.5014 per success
+  deepseek-1214@max                  solved 2/2 (100.0%)  $0.0363 per success
 
-codex.gpt-6-luna@low vs deepseek-1214@high: cannot rank at this size, so keep the incumbent
+deepseek-1214@max vs opus-5.5@high: cannot rank at this size, so keep the incumbent
   - the largest gap this run could show is 50.0 points, below the 99.0-point threshold
-  regressions: pathe-b52fcacc
 
 Review: 0 of 2 tasks reviewed; the 1 task that decided the result was not: pathe-b52fcacc.
-  Review them with: model-fit review run-20261217-123844
+  Review them with: model-fit review run-20261221-135825
 ```
 
 How to read it:
 
-- The first two lines show how many attempts each setup solved, and what each success cost. Codex ran on a subscription, so there's no per-attempt bill to show.
-- The next line is the verdict. Here, 2 attempts per side is far too few to tell the two apart, so the receipt says so and tells you to keep what you have.
-- "Regressions" lists tasks your current setup solved and the other one didn't.
-- The last part says which tasks haven't been checked by a person yet (more on that in [Reviewing tasks](#reviewing-tasks-optional)).
+- The first two lines show how many attempts each setup solved, and what each success cost. That cost counts every attempt, so Opus's $0.5014 includes the attempt it failed.
+- Opus failed one task, `pathe-b52fcacc`: 2 of its 379 tests failed, both about keeping a Windows network path (`\\unc-server-name\unc-path`) in its `//unc-server-name/unc-path` form. DeepSeek passed it.
+- Even so, the receipt's answer is "cannot rank at this size". With 1 attempt per task, a one-task difference could be luck, and the line under it says why: the biggest gap this run could show is 50 points, and it would take 99.
+- The last part says the task that decided the result hasn't been checked by a person yet. A broken test there could hand one side a fake win, so it's worth a look before you trust it (see [Reviewing tasks](#reviewing-tasks-optional)).
+- When a challenger fails a task your current setup solved, the receipt adds a "regressions" line that lists it.
 
-The verdict is always one of these five sentences, word for word. model-fit never prints anything softer or stronger:
+### On the built-in demo pack
 
-| Verdict | What it means |
+The same two models on 2 of the 10 demo tasks:
+
+```
+Receipt for run run-20261221-134327 (2026-12-21)
+
+  opus-5.5@high                      solved 2/2 (100.0%)  $0.2156 per success
+  deepseek-1214@max                  solved 2/2 (100.0%)  $0.0115 per success
+
+deepseek-1214@max vs opus-5.5@high: every arm passed, so the comparison is cost and time
+  - both arms solved every attempt of every task
+
+Review: the 2 tasks come from a model-fit pack, approved with the pack.
+```
+
+Both models solved both tasks, so the receipt compares cost, and DeepSeek cost about 19 times less per success ($0.0115 against $0.2156). The demo tasks were checked by hand when the pack was made, so there's nothing left to review.
+
+Both runs used only 1 attempt per task. That's enough to show how model-fit works, but ranking models takes more tasks and attempts. Together they cost $1.62, pricing included, and each one's spending matched the change in my OpenRouter key's usage to the cent.
+
+The answer is always one of these five sentences, word for word. model-fit never prints anything softer or stronger:
+
+| What the receipt says | What it means |
 |---|---|
 | keep the incumbent | Your current setup solves measurably more, or the other one breaks a rule you set (a minimum solve rate, or a task it must pass). |
 | switch, for this task set, on this date, at this sample size | The other setup solves measurably more, by at least the gain you asked for, and doesn't fail any task you marked as must-pass. |
@@ -163,7 +187,7 @@ model-fit run --decision model-fit.decision.json
 
 The first time, steps 6 and 7 are slow, because model-fit builds a Docker image for each task. On a second Mac account, pricing took about 8 minutes and the run about 4. model-fit prints a "still working" line every minute so you know it hasn't stalled. Later runs reuse the images and go much faster.
 
-You'll get a receipt like the one above. When I ran exactly these commands on 2026-12-17 (run `run-20261217-143818`), both models solved both tasks, so the verdict was "every arm passed, so the comparison is cost and time": DeepSeek cost $0.0088 per solved task and MiniMax $0.0107. Pricing and the run together cost $0.056 that time, and $0.086 on the second account.
+You'll get a receipt like the one above. When I ran exactly these commands on 2026-12-17 (run `run-20261217-143818`), both models solved both tasks, so the receipt said "every arm passed, so the comparison is cost and time": DeepSeek cost $0.0088 per solved task and MiniMax $0.0107. Pricing and the run together cost $0.056 that time, and $0.086 on the second account.
 
 If a model call fails while pricing, the error shows the provider's own message, for example `deepseek-1214@high: the provider answered HTTP 502: Insufficient Balance`. That one came from DeepSeek's side and cleared up within minutes.
 
@@ -270,11 +294,11 @@ For Codex, copy the same skill to where Codex looks for skills, then ask Codex t
 mkdir -p ~/.codex/skills/model-fit && cp plugin/skills/model-fit/SKILL.md ~/.codex/skills/model-fit/
 ```
 
-The skill tells the agent to run only `model-fit` commands, to ask you before pricing and before running, to stay out of the hidden tests and the review page, and to quote the receipt's verdict word for word. In my test sessions:
+The skill tells the agent to run only `model-fit` commands, to ask you before pricing and before running, to stay out of the hidden tests and the review page, and to quote the receipt's answer word for word. In my test sessions:
 
 - Claude Code ran only `model-fit` commands. It tried one shell loop with `cat`, and its permissions refused it.
 - Codex ran only `model-fit` commands, apart from reading the skill file with `cat`.
-- Both quoted the verdict word for word.
+- Both quoted the receipt's answer word for word.
 
 One catch with Codex: inside its default sandbox, model-fit can't reach Docker, the network, or your keychain. It also can't start a sandboxed Claude Code or Codex setup, because macOS doesn't allow one sandbox inside another. In my test I started Codex with `--dangerously-bypass-approvals-and-sandbox` and told it to run only model-fit commands. Think that through before you do the same.
 
@@ -310,7 +334,7 @@ The key lives in your login keychain (service `model-fit`, account `openrouter`)
 
 ## Checking the results yourself
 
-Everything a run produces stays in `~/.model-fit/runs/<run-id>/`. A run counts as reconciled when the spending model-fit added up matches the change in your OpenRouter key's usage. On the pathe run above, it matched to the cent ($0.062558 both ways). For the full summary of a run:
+Everything a run produces stays in `~/.model-fit/runs/<run-id>/`. A run counts as reconciled when the spending model-fit added up matches the change in your OpenRouter key's usage. On the pathe run above, it matched to the cent ($0.573962 both ways). For the full summary of a run:
 
 ```bash
 model-fit report <run-id>
@@ -325,7 +349,7 @@ model-fit report <run-id>
 | `results.jsonl` | one row per attempt: the result, whether the tests passed, tokens, the billed and computed cost, which provider and model served each call, and any review flags |
 | `errors.jsonl` | attempts that failed to run (an infrastructure or grading error). These are retried, and their count is shown separately from the solve rate |
 | `manifest_final.json` | the spending from the rows next to the change in your key's usage, plus the key leak check |
-| `receipt.json` | the verdicts, each task's outcome (fixed, unchanged, regression, still failing), and the settings that make the receipt go stale when they change |
+| `receipt.json` | the receipt's answers, each task's outcome (fixed, unchanged, regression, still failing), and the settings that make the receipt go stale when they change |
 | `jobs/`, `host/` | Harbor's trial folders, and the Claude Code or Codex transcripts and patches |
 
 </details>
@@ -344,7 +368,7 @@ This builds a single page in the run folder, which loads nothing from the intern
 model-fit review <run-id> --labels ~/Downloads/labels-<run-id>.json
 ```
 
-Reviews are tied to each task's exact content, so rerunning the same tasks doesn't need a new review, and a task that changes counts as unreviewed again. The receipt's `Review:` line always tells you what hasn't been reviewed. A task you mark broken still counts in the verdict; to drop it, write a new decision file without it and run again.
+Reviews are tied to each task's exact content, so rerunning the same tasks doesn't need a new review, and a task that changes counts as unreviewed again. The receipt's `Review:` line always tells you what hasn't been reviewed. A task you mark broken still counts toward the receipt's answer; to drop it, write a new decision file without it and run again.
 
 ### Running the tests
 
