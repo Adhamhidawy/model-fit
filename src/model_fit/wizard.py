@@ -32,12 +32,28 @@ class Answers:
             v = self.data.get(key, default)
             print(f"? {prompt}\n> {v if not isinstance(v, (list, dict)) else json.dumps(v)}", file=sys.stderr)
             return v
-        raw = input(f"? {prompt}{f' [{default}]' if default is not None else ''}\n> ").strip()
+        shown = "none" if default in ([], None) and default is not None else default
+        raw = input(f"? {prompt}{f' [{shown}]' if default is not None else ''}\n> ").strip()
         return raw or default
 
 
 def say(msg=""):
     print(msg, file=sys.stderr)
+
+
+def split_list(v) -> list:
+    """A typed list ("a, b" or "none") or a list from an answers file."""
+    if isinstance(v, list):
+        return v
+    return [x.strip() for x in str(v or "").split(",") if x.strip() and x.strip().lower() != "none"]
+
+
+def parse_commits(v):
+    """A typed commit choice: a number (the newest N candidates) or short SHAs, comma-separated."""
+    if isinstance(v, (int, list)):
+        return v
+    s = str(v).strip()
+    return int(s) if s.isdigit() else split_list(s)
 
 
 def requirements():
@@ -83,17 +99,27 @@ def incumbent_step(a: Answers, arms):
 
 def tasks_step(a: Answers):
     say("\nStep 5 of 8: tasks (the demo pack, or your own repo's recent commits)")
-    src = a.ask("tasks", "'demo', or {\"repo\": path, \"commits\": [shas] or a number}", default="demo")
-    if src == "demo":
+    src = a.ask("tasks", "Type demo for the demo pack, or the path to your repository's folder", default="demo")
+    if isinstance(src, str) and src.strip().lower() == "demo":
         root = paths.packs_dir() / "demo"
         names = sorted(t.name for t in root.iterdir() if (t / "task.toml").exists())
-        pick = a.ask("demo_tasks", f"Which demo tasks ({len(names)}, easy: solved 94% in our runs)?", default="all")
-        tasks = names if pick == "all" else (pick if isinstance(pick, list) else pick.split(","))
+        say("  " + ", ".join(names))
+        pick = a.ask("demo_tasks", f"Which demo tasks? all, or names separated by commas ({len(names)} tasks, easy: 96% of attempts solved in our runs)", default="all")
+        tasks = names if (isinstance(pick, str) and pick.strip().lower() == "all") else split_list(pick)
+        unknown = [x for x in tasks if x not in names]
+        if unknown:
+            raise SystemExit(f"not demo tasks: {', '.join(unknown)}")
         return root, tasks
-    repo = Path(src["repo"]).expanduser().resolve()
+    typed = isinstance(src, str)
+    repo = Path(src if typed else src["repo"]).expanduser().resolve()
+    if not (repo / ".git").exists():
+        raise SystemExit(f"{repo} is not a git repository")
     mined = repotask.mine(repo)
     say(f"  {mined['scanned']} commits scanned, {len(mined['candidates'])} candidate task(s)")
-    commits = src["commits"]
+    for c in mined["candidates"][:15]:
+        say(f"    {c['sha'][:10]}  {c['subject'][:80]}")
+    commits = parse_commits(a.ask("commits", "Which commits? A number (the newest N above) or short SHAs separated by commas", default=3)
+                            if typed else src["commits"])
     chosen = mined["candidates"][: int(commits)] if isinstance(commits, int) else [c for c in mined["candidates"] if any(c["sha"].startswith(x) for x in commits)]
     root = paths.home() / "tasks" / repo.name
     root.mkdir(parents=True, exist_ok=True)
@@ -140,12 +166,12 @@ def run_wizard(answers_path: str | None = None, out: str = "model-fit.decision.j
     root, tasks = tasks_step(a)
     say("\nStep 6 of 8: the decision (sealed before any spend)")
     must = a.ask("must_pass", f"Tasks that must keep passing (comma-separated, or none) from {', '.join(tasks)}", default=[])
-    must = must if isinstance(must, list) else [x for x in str(must).split(",") if x and x != "none"]
+    must = split_list(must)
     bar = a.ask("bar", "The solve rate (percent) a switch must reach, or none", default=None)
     gain = float(a.ask("gain", "Points of solve rate that would justify a switch", default=10))
     cap = float(a.ask("cap", "Hard dollar cap for the run", default=5))
     attempts = int(a.ask("attempts", "Attempts per task (3 gives a pass-every-time line)", default=3))
-    flow.init(Path(out), inc, challengers, root, tasks, must_pass=must, bar=None if bar in (None, "none") else float(bar),
+    flow.init(Path(out), inc, challengers, root, tasks, must_pass=must, bar=None if bar is None or str(bar).strip().lower() in ("", "none") else float(bar),
               min_gain=gain, cap_usd=cap, attempts=attempts)
     say(f"  sealed: {out}")
     say("\nStep 7 of 8: price (one smoke episode per paid arm, then a projection against the cap)")

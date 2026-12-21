@@ -62,4 +62,34 @@ d = json.loads(dec.read_text())
 d["decision"]["cap_usd"] = 50.0
 dec.write_text(json.dumps(d))
 refused(lambda: flow.run(dec, log=lambda m: None), ["edited after it was sealed"])
-print("wizard tests: 3 checks passed (unlisted effort, alias, past-cap projection, edited decision, unpriced run)")
+# 4. Typed answers (no answers file): the demo pack with spaced names, "none" lists, and a typed repo path that lists
+#    its candidate commits and then asks which ones (seen 2026-12-21: a typed path used to crash the repo step).
+import builtins  # noqa: E402
+typed = iter(["demo", "web-02-yearly-numbering, web-04-overdue-fields"])
+builtins.input = lambda prompt="": next(typed)
+r, names = wizard.tasks_step(wizard.Answers(None))
+assert names == ["web-02-yearly-numbering", "web-04-overdue-fields"] and r.name == "demo", names
+assert wizard.split_list("a, b ,none") == ["a", "b"] and wizard.split_list("none") == [] and wizard.split_list("") == []
+assert wizard.parse_commits("3") == 3 and wizard.parse_commits("4f2a91c, 8be03d7") == ["4f2a91c", "8be03d7"]
+typed = iter(["demo", "web-02-yearly-numbering,not-a-task"])
+refused(lambda: wizard.tasks_step(wizard.Answers(None)), ["not demo tasks: not-a-task"])
+repo = tmp / "somerepo"
+(repo / ".git").mkdir(parents=True)
+asked = []
+wizard.repotask.mine = lambda path: {"scanned": 5, "candidates": [{"sha": "4f2a91c0aaaa", "subject": "fix: a thing"}]}
+def stop_after_ask(prompt=""):
+    asked.append(prompt)
+    if len(asked) == 1:
+        return str(repo)
+    raise KeyboardInterrupt  # stop once the commits question is asked; building is covered elsewhere
+builtins.input = stop_after_ask
+try:
+    wizard.tasks_step(wizard.Answers(None))
+except KeyboardInterrupt:
+    pass
+assert len(asked) == 2 and "Which commits?" in asked[1], asked
+typed = iter([str(tmp)])
+builtins.input = lambda prompt="": next(typed)
+refused(lambda: wizard.tasks_step(wizard.Answers(None)), ["is not a git repository"])
+
+print("wizard tests: 4 checks passed (unlisted effort, alias, past-cap projection, edited decision, unpriced run, typed answers)")
