@@ -279,7 +279,7 @@ model-fit report <run-id> --receipt
 You can also drive model-fit by chatting with Claude Code or Codex. From inside the model-fit folder, add the Claude Code plugin:
 
 ```bash
-claude plugin marketplace add .
+claude plugin marketplace add ./
 ```
 
 ```bash
