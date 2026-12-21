@@ -1,0 +1,36 @@
+# harbor-canary GUID 7c1e2a90-5b3d-4f8e-9a61-model-fit-web
+schema_version = "1.4"
+artifacts = [{ source = "/app", exclude = ["node_modules", "dist"] }]
+
+[metadata]
+role = "web"
+type = "bug_fix"
+difficulty = "easy"
+predicted_failure = "none expected; a weak model might special-case the first payment equal to the total and miss the last-of-several case"
+drafted_by = "claude-opus-5.5 (main session)"
+tests_drafted_by = "claude-opus-5.5 (separate test-writing session, saw only the instruction and the starting code; 2026-12-08)"
+request_form = "bug report"
+area = "payments"
+
+[verifier]
+timeout_sec = 900.0
+network_mode = "no-network"
+environment_mode = "separate"
+collect = []
+
+[verifier.env]
+
+[agent]
+timeout_sec = 1800.0
+network_mode = "allowlist"
+allowed_hosts = ["openrouter.ai"]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 1200.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

@@ -1,0 +1,17 @@
+[project]
+name = "model-fit"
+version = "0.1.0"
+description = "Find which model, effort, and harness is enough for your own coding tasks."
+requires-python = ">=3.12"
+authors = [{ name = "Adham Khaled" }]
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+model-fit = "model_fit.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14"]
+build-backend = "uv_build"

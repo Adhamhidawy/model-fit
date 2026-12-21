@@ -1,0 +1,291 @@
+{
+  "_about": "model-fit's effort table and curated list. One row per model: the dated OpenRouter id sent, the maker's own endpoint it is pinned to, the served id the classifier expects, the effort levels it may be sent (only checked ones), and when and how they were checked. An unlisted level is refused; a floating alias ('latest') is refused. Prices are fetched live at run time; the price_id names the endpoint sheet.",
+  "checked_note": "Efforts 'checked' means the level was sent through this endpoint and an effort probe or a full run recorded the result; 'distinct' lists levels a probe showed to differ in reasoning tokens.",
+  "openrouter": [
+    {
+      "key": "opus-5.5",
+      "label": "Claude Opus 5.5",
+      "tier": "top",
+      "id": "anthropic/claude-opus-5.5-20260921",
+      "price_id": "anthropic/claude-opus-5.5",
+      "provider": "anthropic",
+      "provider_name": "Anthropic",
+      "served": "anthropic/claude-opus-5.5",
+      "cache_control": true,
+      "efforts": [
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default": "high",
+      "checked": "2026-12-09",
+      "evidence": "task-model-fit Part 1 smoke and pilot (pilot-a1, p2-ext-b)"
+    },
+    {
+      "key": "sonnet-5.5",
+      "label": "Claude Sonnet 5.5",
+      "tier": "upper",
+      "id": "anthropic/claude-sonnet-5.5-20260928",
+      "price_id": "anthropic/claude-sonnet-5.5",
+      "provider": "anthropic",
+      "provider_name": "Anthropic",
+      "served": "anthropic/claude-sonnet-5.5",
+      "cache_control": true,
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "high",
+      "checked": "2026-12-17",
+      "evidence": "model-fit probe-efforts 2026-12-17: 9 calls on the pinned endpoint (1 flagged), reasoning-token medians {'low': 0, 'medium': 335.0, 'high': 245}; adjacent steps []; low sent no extended thinking (0 reasoning tokens in 3 of 3 calls); medium (326-344) and high (212-253) not shown distinct; one medium call returned an error with an empty body and key usage rose $0.0055 beyond the rows (inside the reconciliation tolerance)",
+      "distinct": [
+        "low<medium (by inspection)"
+      ]
+    },
+    {
+      "key": "gpt-6.2-sol",
+      "label": "GPT-6.2 Sol",
+      "tier": "upper",
+      "id": "openai/gpt-6.2-sol-20261117",
+      "price_id": "openai/gpt-6.2-sol",
+      "provider": "openai",
+      "provider_name": "OpenAI",
+      "served": "openai/gpt-6.2-sol",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "medium",
+      "checked": "2026-12-17",
+      "evidence": "model-fit probe-efforts 2026-12-17: 9 calls on the pinned endpoint (0 flagged), reasoning-token medians {'low': 129, 'medium': 169, 'high': 169}; adjacent steps [('low', 'medium', 0.05), ('medium', 'high', 0.4)]",
+      "distinct": [
+        "low<medium"
+      ]
+    },
+    {
+      "key": "gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "tier": "upper",
+      "id": "google/gemini-4-neon-20261118",
+      "price_id": "google/gemini-4-neon",
+      "provider": "google-ai-studio",
+      "provider_name": "Google AI Studio",
+      "served": "google/gemini-4-neon",
+      "efforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "default": "high",
+      "checked": "2026-12-09",
+      "evidence": "task-model-fit Part 1 (high and xhigh shown distinct)"
+    },
+    {
+      "key": "gpt-6.1-terra",
+      "label": "GPT-6.1 Terra",
+      "tier": "mid",
+      "id": "openai/gpt-6.1-terra-20261026",
+      "price_id": "openai/gpt-6.1-terra",
+      "provider": "openai",
+      "provider_name": "OpenAI",
+      "served": "openai/gpt-6.1-terra",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "medium",
+      "checked": "2026-12-17",
+      "evidence": "model-fit probe-efforts 2026-12-17: 9 calls on the pinned endpoint (0 flagged), reasoning-token medians {'low': 178, 'medium': 240, 'high': 264}; adjacent steps [('low', 'medium', 0.05), ('medium', 'high', 0.2)]",
+      "distinct": [
+        "low<medium"
+      ]
+    },
+    {
+      "key": "glm-5.4",
+      "label": "GLM-5.4",
+      "tier": "mid",
+      "id": "z-ai/glm-5.4-20261202",
+      "price_id": "z-ai/glm-5.4",
+      "provider": "z-ai/fp8",
+      "provider_name": "Z.AI",
+      "served": "z-ai/glm-5.4",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "high",
+      "checked": "2026-12-17",
+      "evidence": "model-fit probe-efforts 2026-12-17: 9 calls on the pinned endpoint (0 flagged), reasoning-token medians {'low': 224, 'medium': 540, 'high': 658}; adjacent steps [('low', 'medium', 0.05), ('medium', 'high', 0.35)]",
+      "note": "the maker's own endpoint serves fp8",
+      "distinct": [
+        "low<medium"
+      ]
+    },
+    {
+      "key": "haiku-5.5",
+      "label": "Claude Haiku 5.5",
+      "tier": "low",
+      "id": "anthropic/claude-haiku-5.5-20261007",
+      "price_id": "anthropic/claude-haiku-5.5",
+      "provider": "anthropic",
+      "provider_name": "Anthropic",
+      "served": "anthropic/claude-haiku-5.5",
+      "cache_control": true,
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
+      "default": "xhigh",
+      "checked": "2026-12-09",
+      "evidence": "task-model-fit Part 1 smoke and pilot"
+    },
+    {
+      "key": "deepseek-1214",
+      "label": "DeepSeek V4.1 Flash 1214",
+      "tier": "cheap",
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "price_id": "deepseek/deepseek-v4.1-flash-1214",
+      "provider": "deepseek",
+      "provider_name": "DeepSeek",
+      "served": "deepseek/deepseek-v4.1-flash-1214",
+      "efforts": [
+        "high",
+        "max"
+      ],
+      "default": "high",
+      "checked": "2026-12-14",
+      "evidence": "task-model-fit P2 (p2-effort-probe-menage8-b: high and max distinct; p2-new-deepseek)"
+    },
+    {
+      "key": "muse-ember-1.1",
+      "label": "Muse Ember 1.1",
+      "tier": "cheap",
+      "id": "meta/muse-ember-1.1",
+      "price_id": "meta/muse-ember-1.1",
+      "provider": "meta",
+      "provider_name": "Meta",
+      "served": "meta/muse-ember-1.1",
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
+      "default": "xhigh",
+      "checked": "2026-12-14",
+      "evidence": "task-model-fit P2 on the :free variant of the same Meta endpoint (xhigh and max distinct)"
+    },
+    {
+      "key": "minimax-m3.1-flash",
+      "label": "MiniMax M3.1 Flash",
+      "tier": "cheap",
+      "id": "minimax/minimax-m3.1-flash",
+      "price_id": "minimax/minimax-m3.1-flash",
+      "provider": "minimax",
+      "provider_name": "Minimax",
+      "served": "minimax/minimax-m3.1-flash",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "medium",
+      "checked": "2026-12-17",
+      "evidence": "model-fit probe-efforts 2026-12-17: 9 calls on the pinned endpoint, 9 correct, reasoning-token medians {'low': 587, 'medium': 662, 'high': 988}; no adjacent pair shown distinct (p 0.1, 0.2)",
+      "note": "the maker's own endpoint ($0.15/$0.60); cheaper listings are third-party fp4",
+      "distinct": []
+    }
+  ],
+  "host": [
+    {
+      "harness": "claude-code",
+      "model": "claude-haiku-5-5",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "checked": "2026-12-16",
+      "evidence": "S2 (low run end to end)"
+    },
+    {
+      "harness": "claude-code",
+      "model": "claude-sonnet-5-5",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "checked": null,
+      "evidence": "Claude Code docs: --effort levels"
+    },
+    {
+      "harness": "claude-code",
+      "model": "claude-opus-5-5",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "checked": null,
+      "evidence": "Claude Code docs: --effort levels"
+    },
+    {
+      "harness": "codex",
+      "model": "gpt-6-luna",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "checked": "2026-12-16",
+      "evidence": "S2 (low run end to end)"
+    },
+    {
+      "harness": "codex",
+      "model": "gpt-6.1-terra",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "checked": null,
+      "evidence": "Codex models page"
+    },
+    {
+      "harness": "codex",
+      "model": "gpt-6.2-sol",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "checked": null,
+      "evidence": "Codex models page"
+    },
+    {
+      "harness": "codex",
+      "model": "gpt-6.3-astra",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "checked": null,
+      "evidence": "Codex models page"
+    }
+  ]
+}

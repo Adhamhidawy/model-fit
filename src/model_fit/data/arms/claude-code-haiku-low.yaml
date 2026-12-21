@@ -1,0 +1,6 @@
+# Arm claude-code-haiku-low: the user's own Claude Code CLI, under their own login (delegated, on the host),
+# Claude Haiku 5.5 at low effort. Graded in the task's container like every other arm.
+harness: claude-code
+model: claude-haiku-5-5
+effort: low
+access: native-login

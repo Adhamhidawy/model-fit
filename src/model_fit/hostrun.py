@@ -1,0 +1,320 @@
+"""Delegated (native-login) episodes: the user's own Claude Code or Codex CLI, under the user's own login, on the
+user's machine. model-fit never reads, copies, or mounts their credentials; it only launches the official binary,
+the way the user would, with per-run flags that hold the episode to a fresh workspace.
+
+Isolation, checked on Claude Code 2.1.330 and Codex CLI 0.171.0 (build notes, 2026-12-16):
+- Claude Code: OS sandbox for shell commands with no unsandboxed retries, blockReads/WritesOutsideWorkingDirectories,
+  dontAsk with six allowed tools, every other tool removed (subagents, web search and fetch, skills, ...), auto
+  memory off, no user setting sources or MCP. Built-in mods cannot be switched off; each episode records them.
+- Codex: a permission profile that reads only the minimal runtime paths and the toolchain folders, writes only the
+  workspace, has no network; web search off; user config and rules files ignored; nothing persisted.
+After the episode, the workspace's changes become a patch, graded in the task's own container (replay agent).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import tomllib
+from pathlib import Path
+
+from . import paths
+
+ALLOWED_CLAUDE_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep"]
+# Removed by bare name (removes them from the session). Any other tool the session still reports is flagged.
+DENIED_CLAUDE_TOOLS = ["Agent", "Task", "WebSearch", "WebFetch", "Skill", "Workflow", "CronCreate", "CronDelete",
+                       "CronList", "PushNotification", "Artifact", "ArtifactComments", "ArtifactData", "RemoteTrigger",
+                       "ScheduleWakeup", "SendMessage", "ListAgents", "Monitor", "NotebookEdit", "TaskCreate", "TaskGet",
+                       "TaskList", "TaskUpdate", "TaskStop", "TodoWrite", "ToolSearch", "DesignSync", "PublishPlugin",
+                       "ReportFindings", "ShareOnboardingGuide", "mcp__*"]
+# allowLocalBinding: test suites that start a server on 127.0.0.1 must run on the host as they do in the container;
+# outside hosts stay blocked (the allowlist is empty and dontAsk refuses everything else).
+CLAUDE_SETTINGS = {"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                               "network": {"allowLocalBinding": True}},
+                   "permissions": {"blockReadsOutsideWorkingDirectories": True,
+                                   "blockWritesOutsideWorkingDirectories": True}}
+# npm checks the registry for updates on every run; with no network allowed that check is blocked, and Codex kills a
+# command whose network attempt is blocked (seen: `npm test` exit -1). The container has no registry access either.
+QUIET_TOOL_ENV = {"NPM_CONFIG_UPDATE_NOTIFIER": "false", "NO_UPDATE_NOTIFIER": "1", "NPM_CONFIG_FUND": "false",
+                  "NPM_CONFIG_AUDIT": "false"}
+TOOLCHAIN = ["node", "npm", "npx", "pnpm", "yarn", "corepack", "git", "python3"]
+PRIVATE = ".model-fit-host"  # per-episode temp, npm cache and logs, inside the workspace and outside the patch
+IGNORE_IN_DIFF = ["node_modules/", "dist/", "coverage/", ".vite/", ".turbo/", PRIVATE + "/"]
+SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/System/", "/Library/Developer/", "/opt/", "/dev/", "/etc/",
+                   "/private/etc/", "/var/folders/", "/private/var/folders/", "/tmp/", "/private/tmp/")
+
+
+def arm_spec(text: str) -> dict:
+    """A host arm's YAML (flat `key: value` lines; no YAML library needed)."""
+    spec = {}
+    for line in text.splitlines():
+        m = re.match(r"^([a-z_]+):\s*(.+?)\s*$", line)
+        if m:
+            spec[m.group(1)] = m.group(2).strip("\"'")
+    for k in ("harness", "model", "effort", "access"):
+        if k not in spec:
+            raise SystemExit(f"host arm is missing `{k}`")
+    if spec["harness"] not in ("claude-code", "codex"):
+        raise SystemExit(f"unknown harness {spec['harness']!r}")
+    if spec["access"] != "native-login":
+        raise SystemExit("host arms run only with access: native-login (API-key arms run in Harbor)")
+    return spec
+
+
+def _git(ws, *args, **kw):
+    return subprocess.run(["git", "-C", str(ws), *args], capture_output=True, text=True, **kw)
+
+
+def host_version(tool: str) -> str | None:
+    try:
+        r = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=30)
+        return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else None
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+
+
+def install_command(ws: Path, version_of=host_version):
+    """The install for a host workspace, and any extra environment. A pinned package manager (package.json
+    "packageManager") that the host does not have runs from npm's plain JavaScript package through npx, with the
+    manager's own version switching off: pnpm's switch downloads a native build that may not exist for the host (seen:
+    @pnpm/exe 11.9.0 has no darwin-x64 build, under Rosetta)."""
+    try:
+        pm_field = json.loads((ws / "package.json").read_text()).get("packageManager") or ""
+    except (OSError, ValueError):
+        pm_field = ""
+    m = re.match(r"^(pnpm|yarn|npm)@([\w.\-]+)", pm_field)
+    pinned = (m.group(1), m.group(2).split("+")[0]) if m else None
+    if (ws / "pnpm-lock.yaml").exists():
+        name, args = "pnpm", ["install", "--frozen-lockfile"]
+    elif (ws / "yarn.lock").exists():
+        name, args = "yarn", ["install", "--frozen-lockfile"]
+    elif (ws / "package-lock.json").exists():
+        return ["npm", "ci", "--no-audit", "--no-fund"], {}
+    elif (ws / "package.json").exists():
+        return ["npm", "install", "--no-audit", "--no-fund"], {}
+    else:
+        return None, {}
+    env = {"npm_config_manage_package_manager_versions": "false", "npm_config_pm_on_fail": "ignore"}
+    if pinned and pinned[0] == name and version_of(name) != pinned[1]:
+        return ["npx", "--yes", f"{name}@{pinned[1]}", *args], env
+    return [name, *args], env
+
+
+def prepare_workspace(task_dir: Path, ws: Path) -> str:
+    """A fresh tree from the task's starting code: one base commit, no history, no tests from the grader, then the
+    dependencies installed (outside the agent's time). Returns the base commit."""
+    src = task_dir / "environment" / "repo"
+    if not src.is_dir():
+        raise SystemExit(f"{task_dir.name}: no environment/repo to run on the host")
+    if ws.exists():
+        shutil.rmtree(ws)
+    shutil.copytree(src, ws, symlinks=True)
+    _git(ws, "init", "-q", "-b", "main")
+    (ws / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (ws / ".git" / "info" / "exclude").write_text("\n".join(IGNORE_IN_DIFF) + "\n")
+    _git(ws, "add", "-A")
+    r = _git(ws, "-c", "user.name=dev", "-c", "user.email=dev@localhost", "commit", "-q", "-m", "start")
+    if r.returncode != 0:
+        raise SystemExit(f"base commit failed: {r.stderr[-300:]}")
+    base = _git(ws, "rev-parse", "HEAD").stdout.strip()
+    cmd, extra = install_command(ws)
+    if cmd:
+        r = subprocess.run(cmd, cwd=ws, capture_output=True, text=True, timeout=1200,
+                           env={**os.environ, **QUIET_TOOL_ENV, **extra})
+        if r.returncode != 0:
+            raise RuntimeError(f"dependency install failed ({' '.join(cmd)}): {(r.stderr or r.stdout)[-600:]}")
+    return base
+
+
+def private_env(ws: Path) -> dict:
+    """Tools that write caches, logs, or temp files (npm, npx, node's compile cache) write inside the workspace, the
+    only place an episode may write. Seen: npm exits 255 when it cannot write ~/.npm/_logs under the Codex profile."""
+    d = ws / PRIVATE
+    for sub in ("tmp", "npm-cache", "npm-logs"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    return {"TMPDIR": str(d / "tmp"), "NPM_CONFIG_CACHE": str(d / "npm-cache"), "NPM_CONFIG_LOGS_DIR": str(d / "npm-logs"),
+            **QUIET_TOOL_ENV}
+
+
+def toolchain_roots() -> list[str]:
+    """Folders a Codex episode may read so the project's tools run: the install prefix of each tool on PATH.
+    Tools under the home folder get only their own version folder, never the home folder."""
+    roots, home = set(), str(Path.home())
+    for tool in TOOLCHAIN:
+        w = shutil.which(tool)
+        if not w:
+            continue
+        real = os.path.realpath(w)
+        if real.startswith(home + "/"):
+            parts = Path(real).parts
+            roots.add(str(Path(*parts[: parts.index("bin")])) if "bin" in parts else str(Path(real).parent))
+        else:
+            parts = Path(real).parts  # ('/', 'usr', 'local', ...) -> /usr/local; ('/', 'opt', 'homebrew') -> /opt/homebrew
+            roots.add(str(Path(*parts[:3])))
+    if Path("/Library/Developer/CommandLineTools").exists():
+        roots.add("/Library/Developer/CommandLineTools")
+    return sorted(r for r in roots if r not in ("/", home))
+
+
+def _toml_str(s: str) -> str:
+    return json.dumps(s)
+
+
+def claude_command(spec, prompt, ws: Path):
+    return (["claude", "-p", prompt, "--model", spec["model"], "--effort", spec["effort"],
+             "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",
+             "--tools", ",".join(ALLOWED_CLAUDE_TOOLS), "--allowedTools", ",".join(ALLOWED_CLAUDE_TOOLS),
+             "--disallowedTools", *DENIED_CLAUDE_TOOLS, "--settings", json.dumps(CLAUDE_SETTINGS),
+             "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"],
+            {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", **private_env(ws)})
+
+
+def codex_command(spec, prompt, ws):
+    penv = private_env(ws)
+    # /System and /Library/Apple hold only operating-system files. Rosetta needs them to start any child process of an
+    # Intel-built tool on Apple silicon (seen: npm's `spawn sh` got EPERM until they were readable).
+    fs = ", ".join([f'":minimal"="read"', '"/System"="read"', '"/Library/Apple"="read"']
+                   + [f"{_toml_str(r)}=\"read\"" for r in toolchain_roots()]
+                   + ['":workspace_roots"={"."="write"}'])
+    return (["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+             "-C", str(ws), "-m", spec["model"], "-c", f"model_reasoning_effort={_toml_str(spec['effort'])}",
+             "-c", 'web_search="disabled"', "-c", 'default_permissions="mf"', "-c", f"permissions.mf.filesystem={{{fs}}}",
+             # Loopback only: the proxy allows localhost and 127.0.0.1 and refuses every other host (checked: a local
+             # server works, raw.githubusercontent.com gets 403). allow_local_binding is needed for listen() itself.
+             "-c", "features.network_proxy=true",
+             "-c", 'permissions.mf.network={enabled=true, allow_local_binding=true, domains={"localhost"="allow", "127.0.0.1"="allow"}}',
+             "-c", "shell_environment_policy.set={" + ", ".join(f"{k}={_toml_str(v)}" for k, v in penv.items()) + "}",
+             prompt], penv)
+
+
+def outside_paths(commands, ws: Path):
+    """Absolute paths in the agent's commands that point outside the workspace and the system/toolchain folders."""
+    found = set()
+    for c in commands:
+        for p in re.findall(r"(?<![\w.~-])(/(?:Users|Volumes|home|private/var/root)/[^\s'\"`;|&)]*|~/[^\s'\"`;|&)]*)", c or ""):
+            if not p.startswith(str(ws)):
+                found.add(p[:200])
+    return sorted(found)
+
+
+def parse_claude(lines):
+    out = {"turns": None, "usage": None, "cli_cost_estimate_usd": None, "result_error": None, "model": None,
+           "tools_available": None, "builtin_mods": None, "api_key_source": None, "commands": [], "denials": 0,
+           "blocked_hosts": []}
+    for l in lines:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if e.get("type") == "system" and e.get("subtype") == "init":
+            out.update(model=e.get("model"), tools_available=e.get("tools"), api_key_source=e.get("apiKeySource"),
+                       builtin_mods=[p.get("name") for p in e.get("plugins") or []], memory_paths=e.get("memory_paths"))
+        elif e.get("type") == "assistant":
+            for b in (e.get("message") or {}).get("content") or []:
+                if b.get("type") == "tool_use":
+                    inp = b.get("input") or {}
+                    out["commands"].append(inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("pattern") or "")
+        elif e.get("type") == "user":
+            for b in (e.get("message") or {}).get("content") or []:
+                if b.get("type") == "tool_result":
+                    s = json.dumps(b.get("content"))
+                    if re.search(r"Operation not permitted|blockReadsOutsideWorkingDirectories|blockWritesOutside", s):
+                        out["denials"] += 1
+                    out["blocked_hosts"] += re.findall(r"deny network-outbound ([\w.-]+)", s)
+        elif e.get("type") == "result":
+            out.update(turns=e.get("num_turns"), usage=e.get("usage"), cli_cost_estimate_usd=e.get("total_cost_usd"),
+                       result_error=e.get("subtype") if e.get("is_error") else None)
+    return out
+
+
+def parse_codex(lines):
+    out = {"turns": 0, "usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "reasoning_output_tokens": 0},
+           "result_error": None, "commands": [], "denials": 0, "other_items": [], "blocked_hosts": []}
+    for l in lines:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        t, it = e.get("type"), e.get("item") or {}
+        if t == "turn.completed":
+            out["turns"] += 1
+            for k in out["usage"]:
+                out["usage"][k] += (e.get("usage") or {}).get(k) or 0
+        elif t == "turn.failed" or t == "error":
+            out["result_error"] = json.dumps(e)[:400]
+        elif t == "item.completed":
+            if it.get("type") == "command_execution":
+                out["commands"].append(it.get("command") or "")
+                agg = it.get("aggregated_output") or ""
+                if "Operation not permitted" in agg:
+                    out["denials"] += 1
+                out["blocked_hosts"] += re.findall(r'Network access to \\?"([\w.-]+)\\?" was blocked', agg)
+            elif it.get("type") not in ("agent_message", "reasoning", "file_change", "todo_list"):
+                out["other_items"].append(it.get("type"))
+    return out
+
+
+def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> dict:
+    host_dir.mkdir(parents=True, exist_ok=True)
+    if spec["harness"] == "claude-code":
+        cmd, extra = claude_command(spec, prompt, ws)
+        env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    else:
+        cmd, extra = codex_command(spec, prompt, ws)
+        env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY",)}
+    env.update(extra)
+    transcript = host_dir / ("claude.jsonl" if spec["harness"] == "claude-code" else "codex.jsonl")
+    started = time.time()
+    timed_out = False
+    with transcript.open("w") as f, open(host_dir / "stderr.txt", "w") as ferr:
+        p = subprocess.Popen(cmd, cwd=ws, stdin=subprocess.DEVNULL, stdout=f, stderr=ferr, env=env)
+        try:
+            code = p.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            code, timed_out = p.wait(), True
+    seconds = round(time.time() - started, 1)
+    lines = transcript.read_text().splitlines()
+    meta = parse_claude(lines) if spec["harness"] == "claude-code" else parse_codex(lines)
+    meta.update(harness=spec["harness"], model_sent=spec["model"], effort_sent=spec["effort"], access="native-login",
+                exit_code=code, timed_out=timed_out, agent_seconds=seconds,
+                cli_version=subprocess.run([cmd[0], "--version"], capture_output=True, text=True).stdout.strip()[:80],
+                outside_paths=outside_paths(meta["commands"], ws))
+    if spec["harness"] == "claude-code" and meta.get("tools_available") is not None:
+        meta["extra_tools"] = sorted(set(meta["tools_available"]) - set(ALLOWED_CLAUDE_TOOLS))
+    if spec["harness"] == "codex":
+        meta["readable_roots"] = toolchain_roots()
+    meta["n_commands"] = len(meta.pop("commands"))
+    meta["blocked_hosts"] = sorted(set(meta.get("blocked_hosts") or []))
+    return meta
+
+
+APP_PATH = re.compile(r"(?<![\w/.-])/app(?=$|[/\s.,;:)'\"`])")
+
+
+def adapt_instruction(text: str, ws: Path):
+    """Task text written for the container names the code's folder as /app. On the host the same sentence names the
+    episode's workspace instead; nothing else in the instruction changes. Returns the text and how many paths moved."""
+    return APP_PATH.subn(str(ws), text)
+
+
+def write_patch(ws: Path, base: str, patch: Path) -> int:
+    _git(ws, "add", "-A")
+    r = subprocess.run(["git", "-C", str(ws), "diff", "--cached", "--binary", base], capture_output=True)
+    patch.write_bytes(r.stdout)
+    return len(r.stdout)
+
+
+def agent_timeout(task_dir: Path) -> float:
+    t = tomllib.loads((task_dir / "task.toml").read_text())
+    return float((t.get("agent") or {}).get("timeout_sec") or 1800)
+
+
+def replay_command(task_dir: Path, patch: Path, job: Path):
+    return (["harbor", "run", "-p", str(task_dir), "-a", "mf_replay:ReplayAgent", "--ak", f"patch_file={patch}", "-o", str(job)],
+            {"PYTHONPATH": str(Path(__file__).resolve().parent / "harbor_agents")})
+
+
+def workspace_dir(run_id: str, name: str) -> Path:
+    return paths.home() / "workspaces" / run_id / name

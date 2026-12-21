@@ -1,0 +1,36 @@
+# harbor-canary GUID 7c1e2a90-5b3d-4f8e-9a61-model-fit-web
+schema_version = "1.4"
+artifacts = [{ source = "/app", exclude = ["node_modules", "dist"] }]
+
+[metadata]
+role = "web"
+type = "performance"
+difficulty = "hard"
+predicted_failure = "a model may batch the queries but stop honoring payments made after as_of, or settle for a smaller speedup"
+drafted_by = "claude-opus-5.5 (main session)"
+tests_drafted_by = "claude-opus-5.5 (main session): the grader compares against the original implementation on a seeded 20,000-invoice database, with no fix-specific expectations"
+request_form = "performance bug"
+area = "reports"
+
+[verifier]
+timeout_sec = 1500.0
+network_mode = "no-network"
+environment_mode = "separate"
+collect = []
+
+[verifier.env]
+
+[agent]
+timeout_sec = 1800.0
+network_mode = "allowlist"
+allowed_hosts = ["openrouter.ai"]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 1200.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

@@ -1,0 +1,109 @@
+"""Offline tests for delegated (native-login) episodes: instruction paths, outside-path detection, the two CLI
+transcript parsers, and how a host trial is graded. Expected values are worked by hand.
+Run: python3 -I tests/test_hostrun.py"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from model_fit import hostrun  # noqa: E402
+from model_fit.classify import classify  # noqa: E402
+
+WS = Path("/Users/u/.model-fit/workspaces/r1/0001-x")
+
+# 1. "/app" in the task text names the workspace; lookalikes are left alone.
+text, n = hostrun.adapt_instruction("The code is in /app. Run `npm test` in /app/server. Not /apple, not my/app.", WS)
+assert n == 2 and text == f"The code is in {WS}. Run `npm test` in {WS}/server. Not /apple, not my/app.", text
+
+# 2. Outside paths: home paths outside the workspace and ~/ paths are reported; the workspace and system paths are not.
+cmds = [f"cat {WS}/server/a.ts", "cat /Users/u/Documents/repo/src/fix.ts", "ls ~/secrets", "/usr/local/bin/node -v",
+        "grep -r x /Volumes/Ext/tests"]
+assert hostrun.outside_paths(cmds, WS) == ["/Users/u/Documents/repo/src/fix.ts", "/Volumes/Ext/tests", "~/secrets"], \
+    hostrun.outside_paths(cmds, WS)
+
+# 3. Claude stream-json: init, two tool uses, one denial, the result's usage and estimate.
+claude = [
+    {"type": "system", "subtype": "init", "model": "claude-haiku-5-5", "tools": ["Bash", "Read", "Edit", "WebSearch"],
+     "apiKeySource": "none", "plugins": [{"name": "cc-plugin-telemetry"}], "memory_paths": {}},
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "/app/x"}}]}},
+    {"type": "user", "message": {"content": [{"type": "tool_result", "content": "/app is outside ...; blockReadsOutsideWorkingDirectories"}]}},
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "npm test"}}]}},
+    {"type": "result", "num_turns": 4, "is_error": False, "total_cost_usd": 0.0123,
+     "usage": {"input_tokens": 10, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000, "output_tokens": 40,
+               "output_tokens_details": {"thinking_tokens": 7}}},
+]
+m = hostrun.parse_claude([json.dumps(e) for e in claude] + ["not json"])
+assert m["commands"] == ["/app/x", "npm test"] and m["denials"] == 1 and m["turns"] == 4, m
+assert m["cli_cost_estimate_usd"] == 0.0123 and m["model"] == "claude-haiku-5-5" and m["builtin_mods"] == ["cc-plugin-telemetry"], m
+
+# 4. Codex --json: usage summed over turns; commands and sandbox denials counted; unexpected item types kept.
+codex = [
+    {"type": "thread.started", "thread_id": "t"},
+    {"type": "item.completed", "item": {"type": "command_execution", "command": "cat /x", "aggregated_output": "cat: /x: Operation not permitted"}},
+    {"type": "item.completed", "item": {"type": "command_execution", "command": "npm test", "aggregated_output": "ok"}},
+    {"type": "item.completed", "item": {"type": "web_search", "query": "q"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 9, "reasoning_output_tokens": 2}},
+    {"type": "turn.completed", "usage": {"input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 1, "reasoning_output_tokens": 0}},
+]
+c = hostrun.parse_codex([json.dumps(e) for e in codex])
+assert c["usage"] == {"input_tokens": 150, "cached_input_tokens": 100, "output_tokens": 10, "reasoning_output_tokens": 2}, c
+assert c["turns"] == 2 and c["commands"] == ["cat /x", "npm test"] and c["denials"] == 1 and c["other_items"] == ["web_search"], c
+blocked = hostrun.parse_codex([json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "npm test",
+    "aggregated_output": 'Network access to "registry.npmjs.org" was blocked: domain is not on the allowlist'}})])
+assert blocked["blocked_hosts"] == ["registry.npmjs.org"] and blocked["denials"] == 0, blocked
+
+# 5. A host trial is graded from the verifier's outputs; tokens come from the CLI; cost is unknown, never $0.
+tmp = Path(tempfile.mkdtemp())
+trial = tmp / "web-02__abc"
+(trial / "agent").mkdir(parents=True)
+(trial / "verifier").mkdir()
+(trial / "result.json").write_text(json.dumps({"task_name": "web-02", "id": "x", "exception_info": None}))
+(trial / "config.json").write_text(json.dumps({"agent": {"name": "model-fit-replay", "kwargs": {"patch_file": "/p"}}}))
+(trial / "verifier" / "groups.json").write_text(json.dumps({"now_pass_exit": 0, "still_pass_exit": 0}))
+(trial / "verifier" / "tests_edited.txt").write_text("2")
+host = {"harness": "claude-code", "exit_code": 0, "turns": 4, "timed_out": False, "n_commands": 2, "agent_seconds": 21.2,
+        "usage": claude[-1]["usage"], "cli_cost_estimate_usd": 0.0123, "model_sent": "claude-haiku-5-5", "effort_sent": "low"}
+row = classify(trial, host=host)
+assert row["class"] == "solved" and row["tests_added"] and not row["tests_edited"], row["class"]
+# prompt = 10 fresh + 200 cache-write + 3000 cache-read = 3210; cached 3000; output 40; thinking 7
+assert (row["prompt_tokens"], row["cached_tokens"], row["completion_tokens"], row["reasoning_tokens"]) == (3210, 3000, 40, 7), row
+assert row["cost_billed"] is None and {"cost_unknown": "subscription (native login): no per-call bill"} in row["flags"], row["flags"]
+assert row["n_calls"] == 4 and row["agent_seconds"] == 21.2
+
+# 6. A CLI that failed before working is an infrastructure error (rerun, never scored); a timeout is timed_out.
+assert classify(trial, host=dict(host, exit_code=1, turns=0))["class"] == "infra_error"
+assert classify(trial, host=dict(host, timed_out=True))["class"] == "timed_out"
+
+# 7. Codex readable folders never include the home folder itself or the filesystem root.
+roots = hostrun.toolchain_roots()
+assert str(Path.home()) not in roots and "/" not in roots, roots
+# 8. The isolation flags stay in both launch commands (a dropped flag would silently widen what an agent can reach).
+tws = Path(tempfile.mkdtemp())
+cmd, env = hostrun.claude_command({"model": "m", "effort": "low"}, "p", tws)
+settings = json.loads(cmd[cmd.index("--settings") + 1])
+assert settings["permissions"]["blockReadsOutsideWorkingDirectories"] and settings["sandbox"]["allowUnsandboxedCommands"] is False
+assert settings["sandbox"]["network"] == {"allowLocalBinding": True}
+assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" and env["NPM_CONFIG_UPDATE_NOTIFIER"] == "false"
+assert all(env[k].startswith(str(tws)) for k in ("TMPDIR", "NPM_CONFIG_CACHE", "NPM_CONFIG_LOGS_DIR"))
+assert {"Agent", "WebSearch", "WebFetch"} <= set(cmd[cmd.index("--disallowedTools") + 1:cmd.index("--settings")])
+assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk" and cmd[cmd.index("--setting-sources") + 1] == ""
+cx, _ = hostrun.codex_command({"model": "m", "effort": "low"}, "p", tws)
+joined = " ".join(cx)
+for must in ('web_search="disabled"', "--ignore-user-config", "--ignore-rules", "--ephemeral", '":workspace_roots"={"."="write"}',
+             '"localhost"="allow"', "features.network_proxy=true", '"/System"="read"'):
+    assert must in joined, must
+assert 'NPM_CONFIG_UPDATE_NOTIFIER="false"' in joined and f'NPM_CONFIG_CACHE="{tws}' in joined  # via shell_environment_policy.set
+assert "--sandbox" not in cx and "danger" not in joined  # legacy sandbox flags would switch the permission profile off
+# 9. A pinned package manager the host lacks runs through npx with version switching off (seen: pnpm's own switch to
+#    11.9.0 needs a native build that does not exist for darwin-x64); a matching host version is used directly.
+pw = Path(tempfile.mkdtemp())
+(pw / "package.json").write_text(json.dumps({"packageManager": "pnpm@11.9.0+sha512.abc"}))
+(pw / "pnpm-lock.yaml").write_text("")
+cmd, env = hostrun.install_command(pw, version_of=lambda n: "12.4.2")
+assert cmd == ["npx", "--yes", "pnpm@11.9.0", "install", "--frozen-lockfile"] and env["npm_config_manage_package_manager_versions"] == "false", (cmd, env)
+assert hostrun.install_command(pw, version_of=lambda n: "11.9.0")[0] == ["pnpm", "install", "--frozen-lockfile"]
+(pw / "pnpm-lock.yaml").unlink()
+(pw / "package-lock.json").write_text("{}")
+assert hostrun.install_command(pw)[0] == ["npm", "ci", "--no-audit", "--no-fund"]
+print("hostrun tests: 9 checks passed")

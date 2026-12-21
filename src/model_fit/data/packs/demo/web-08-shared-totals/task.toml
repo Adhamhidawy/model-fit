@@ -1,0 +1,36 @@
+# harbor-canary GUID 7c1e2a90-5b3d-4f8e-9a61-model-fit-web
+schema_version = "1.4"
+artifacts = [{ source = "/app", exclude = ["node_modules", "dist"] }]
+
+[metadata]
+role = "web"
+type = "refactor"
+difficulty = "medium"
+predicted_failure = "a model may move the server copy but leave the browser copy, or change a detail while retyping"
+drafted_by = "claude-opus-5.5 (main session)"
+tests_drafted_by = "claude-opus-5.5 (separate test-writing session wrote the behavior tests from the instruction and the starting code; the structural check in now.sh is the main session's direct translation of the instruction; 2026-12-08)"
+request_form = "refactor ticket"
+area = "invoice totals (server and web)"
+
+[verifier]
+timeout_sec = 900.0
+network_mode = "no-network"
+environment_mode = "separate"
+collect = []
+
+[verifier.env]
+
+[agent]
+timeout_sec = 1800.0
+network_mode = "allowlist"
+allowed_hosts = ["openrouter.ai"]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 1200.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

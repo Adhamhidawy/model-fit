@@ -1,0 +1,6 @@
+# Arm codex-luna-low: the user's own Codex CLI, under their own login (delegated, on the host),
+# GPT-6 Luna at low reasoning effort. Graded in the task's container like every other arm.
+harness: codex
+model: gpt-6-luna
+effort: low
+access: native-login

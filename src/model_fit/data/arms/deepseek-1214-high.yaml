@@ -1,0 +1,18 @@
+# Arm deepseek-1214-high (DeepSeek V4.1 Flash 1214 at high effort, pinned to DeepSeek's endpoint). mini-swe-agent's native OpenRouter class: sends usage.include and keeps each raw response.
+# cost_tracking ignore_errors keeps $0 responses in the trajectory so the classifier can see and stop on them.
+model:
+  model_class: openrouter
+  model_name: deepseek/deepseek-v4.1-flash-1214
+  cost_tracking: ignore_errors
+  model_kwargs:
+    max_tokens: 64000
+    provider:
+      only: ["deepseek"]
+      allow_fallbacks: false
+    reasoning:
+      effort: high
+agent:
+  step_limit: 100
+environment:
+  env:
+    OPENROUTER_API_KEY: ""

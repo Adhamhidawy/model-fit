@@ -1,0 +1,9 @@
+{
+  "name": "model-fit",
+  "version": "0.1.0",
+  "description": "Compare models, effort levels, and coding agents on your own repo's tasks, and read a keep-or-switch receipt. Drives the model-fit CLI.",
+  "author": {
+    "name": "Adham Khaled"
+  },
+  "license": "MIT"
+}

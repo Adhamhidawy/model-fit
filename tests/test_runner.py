@@ -1,0 +1,186 @@
+"""Offline tests of the runner's stop rules and bookkeeping (no Harbor, no model calls, no real key).
+Ported from Part 1's harness/tests/test_run_arms.py; the free-model guard, free-run reconciliation, and
+--skip-from scenarios were Part 1 features and did not come over. Run: python3 -I tests/test_runner.py"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+TMP = Path(tempfile.mkdtemp(prefix="model-fit-test-runner-"))
+os.environ["MODEL_FIT_HOME"] = str(TMP / "home")
+os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-fake-test-key-0000"
+(TMP / "home" / "arms").mkdir(parents=True)
+for arm in ("arm-a", "arm-b"):
+    (TMP / "home" / "arms" / f"{arm}.yaml").write_text(f"model:\n  model_name: test/{arm}\n")
+
+from model_fit import runner  # noqa: E402
+
+PACK = ROOT / "src" / "model_fit" / "data" / "packs" / "demo"
+runner.cmd_out = lambda cmd: "0.28.0" if cmd[:2] == ["harbor", "--version"] else "x"
+runner.settled_key_usage = lambda expect_at_least, **k: STATE["key_after"]
+runner.key_usage = lambda: STATE["key_before"]
+STATE = {"key_before": 10.0, "key_after": 10.0}
+ARGS = ["--arms", "arm-a,arm-b", "--tasks", "web-01-exact-payment-status,web-02-yearly-numbering",
+        "--tasks-root", str(PACK), "--high-end", "arm-a=1.0,arm-b=1.0"]
+
+
+def rows(d, name):
+    p = TMP / d / name
+    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+
+
+def fake_factory(plan):
+    """plan: list of dicts merged into each successive row (cycled); 'sleep' delays the episode."""
+    n = {"i": 0}
+    lock = threading.Lock()
+
+    def fake(entry, run_id, out):
+        with lock:
+            i = n["i"]
+            n["i"] += 1
+        p = dict(plan[i % len(plan)])
+        time.sleep(p.pop("sleep", 0))
+        if p.pop("raise", False):
+            raise RuntimeError("boom")
+        row = {"arm": entry["arm"], "task": entry["task"], "attempt": entry["attempt"], "seq": entry["seq"],
+               "scored": True, "solved": True, "class": "solved", "cost_billed": 1.0, "flags": []}
+        row.update(p)
+        return row
+    return fake
+
+
+# 1. A $0-cost empty call stops the run; the episode still running is finished and recorded.
+runner.run_one = fake_factory([{"sleep": 0.0, "flags": [{"stop_zero_cost_empty": [3]}]}, {"sleep": 0.5}])
+STATE["key_after"] = 10.0 + 2.0
+fin = runner.main(["x", "--run-id", "t1", "--out", str(TMP / "t1"), "--attempts", "2", "--cap", "100", "--concurrency", "2"] + ARGS)
+r = rows("t1", "results.jsonl")
+assert len(r) == 2, f"expected the stopping row plus the in-flight one, got {len(r)}"
+assert any({"finished_after_stop": True} in x["flags"] for x in r), r
+assert "stop_zero_cost_empty" in (TMP / "t1/stops.jsonl").read_text()
+assert fin["reconciled_with_key_usage"] and fin["spent_usd_from_rows"] == 2.0, fin
+assert len(fin["not_run"]) == 6, fin["not_run"]
+
+# 2. Cap: each running episode reserves the per-attempt limit ($5). Cap $6.5, $1 episodes, concurrency 2:
+#    the first starts (0 + 0 + 1 <= 6.5); the second needs 0 + 5 + 1 = 6 <= 6.5, so it starts too; and so on
+#    until spent + 1 > 6.5.
+runner.run_one = fake_factory([{"sleep": 0.05}])
+STATE["key_after"] = 10.0 + 6.0
+fin = runner.main(["x", "--run-id", "t2", "--out", str(TMP / "t2"), "--attempts", "2", "--cap", "6.5", "--concurrency", "2"] + ARGS)
+assert fin["spent_usd_from_rows"] <= 6.5 and "could pass the cap" in (TMP / "t2/stops.jsonl").read_text(), fin
+
+# 3. A harness crash becomes an unscored row with unknown cost, is rerun once, and never kills the run.
+runner.run_one = fake_factory([{"raise": True}, {}, {}, {}, {}, {}, {}, {}, {}])
+STATE["key_after"] = 10.0 + 8.0
+fin = runner.main(["x", "--run-id", "t3", "--out", str(TMP / "t3"), "--attempts", "2", "--cap", "100", "--concurrency", "1"] + ARGS)
+e = rows("t3", "errors.jsonl")
+assert len(e) == 1 and e[0]["cost_billed"] is None and any("harness_exception" in f for f in e[0]["flags"]), e
+assert len(rows("t3", "results.jsonl")) == 8, "all 8 cells scored, the crashed one on its rerun"
+
+# 4. Resume: finished cells are not run (or paid for) again; an existing manifest without --resume is refused.
+calls = {"n": 0}
+
+
+def counting(entry, run_id, out):
+    calls["n"] += 1
+    return {"arm": entry["arm"], "task": entry["task"], "attempt": entry["attempt"], "seq": entry["seq"],
+            "scored": True, "solved": True, "class": "solved", "cost_billed": 1.0, "flags": []}
+
+
+runner.run_one = counting
+STATE["key_after"] = 10.0 + 8.0
+runner.main(["x", "--run-id", "t3", "--out", str(TMP / "t3"), "--attempts", "2", "--cap", "100", "--concurrency", "1", "--resume"] + ARGS)
+assert calls["n"] == 0, f"resume re-ran {calls['n']} finished cells"
+try:
+    runner.main(["x", "--run-id", "t3", "--out", str(TMP / "t3"), "--attempts", "2", "--cap", "100"] + ARGS)
+    raise AssertionError("an existing manifest without --resume must be refused")
+except SystemExit as ex:
+    assert "already has a manifest" in str(ex)
+
+# 5. Unknown or misspelled arguments, and a missing high-end estimate, are refused before anything runs.
+for bad in (["--attempt", "3"], ["--concurency", "2"]):
+    try:
+        runner.main(["x", "--run-id", "t5", "--out", str(TMP / "t5"), "--cap", "1"] + ARGS + bad)
+        raise AssertionError(f"{bad} was accepted")
+    except SystemExit as ex:
+        assert "unknown" in str(ex), ex
+try:
+    runner.main(["x", "--run-id", "t6", "--out", str(TMP / "t6"), "--cap", "1", "--arms", "arm-a,arm-b",
+                 "--tasks", "web-01-exact-payment-status", "--tasks-root", str(PACK), "--high-end", "arm-a=1.0"])
+    raise AssertionError("a missing high-end estimate was accepted")
+except SystemExit as ex:
+    assert "high-end" in str(ex), ex
+
+# 6. Spend that OpenRouter billed but no row shows fails the reconciliation and is logged as a stop.
+runner.run_one = fake_factory([{}])
+STATE["key_after"] = 10.0 + 8.0 + 0.40  # 40 cents more than the rows
+fin = runner.main(["x", "--run-id", "t7", "--out", str(TMP / "t7"), "--attempts", "2", "--cap", "100", "--concurrency", "1"] + ARGS)
+assert not fin["reconciled_with_key_usage"] and "does not reconcile" in (TMP / "t7/stops.jsonl").read_text(), fin
+
+# 7. A stop time already past: nothing starts, the stop is logged, every cell is reported as not run.
+calls = {"n": 0}
+runner.run_one = counting
+fin = runner.main(["x", "--run-id", "t8", "--out", str(TMP / "t8"), "--attempts", "1", "--cap", "100", "--concurrency", "1",
+                   "--stop-at", "2000-01-01T00:00:00Z"] + ARGS)
+assert calls["n"] == 0 and fin["halted_at_stop_time"] and len(fin["not_run"]) == 4, fin
+assert "stop time" in (TMP / "t8/stops.jsonl").read_text()
+
+# 8. The key leak check finds a planted copy of the key in a run folder, and the manifest never holds it.
+(TMP / "t8" / "planted.txt").write_text("token=" + os.environ["OPENROUTER_API_KEY"])
+from model_fit import keys  # noqa: E402
+assert keys.leak_check([TMP / "t8"], os.environ["OPENROUTER_API_KEY"]) == "key leak check: 1 file(s) contain the key"
+assert os.environ["OPENROUTER_API_KEY"] not in (TMP / "t1" / "manifest.json").read_text()
+
+# 9. A task whose instruction is still pending (a mined commit before the person approves the text) never runs.
+pend = TMP / "pack" / "repo-abc"
+shutil.copytree(PACK / "web-01-exact-payment-status", pend)
+(pend / "task.toml").write_text((pend / "task.toml").read_text().replace("[metadata]\n", '[metadata]\ninstruction_status = "pending"\n'))
+calls = {"n": 0}
+runner.run_one = counting
+try:
+    runner.main(["x", "--run-id", "t9", "--out", str(TMP / "t9"), "--cap", "100", "--arms", "arm-a", "--tasks", "repo-abc",
+                 "--tasks-root", str(TMP / "pack"), "--high-end", "arm-a=1.0"])
+    raise AssertionError("a pending instruction was accepted")
+except SystemExit as ex:
+    assert "pending" in str(ex) and calls["n"] == 0, ex
+
+# 10. An episode that raises SystemExit (seen 2026-12-17: "host arm is missing 'harness'") becomes an unscored row;
+#     the run goes on and writes its final manifest instead of aborting.
+n10 = {"i": 0}
+
+
+def sysexit_once(entry, run_id, out):
+    n10["i"] += 1
+    if n10["i"] == 1:
+        raise SystemExit("host arm is missing 'harness'")
+    return {"arm": entry["arm"], "task": entry["task"], "attempt": entry["attempt"], "seq": entry["seq"],
+            "scored": True, "solved": True, "class": "solved", "cost_billed": 1.0, "flags": []}
+
+
+runner.run_one = sysexit_once
+STATE["key_after"] = STATE["key_before"] + 4.0
+fin = runner.main(["x", "--run-id", "t10", "--out", str(TMP / "t10"), "--attempts", "1", "--cap", "100", "--concurrency", "2"] + ARGS)
+e = rows("t10", "errors.jsonl")
+assert len(e) == 1 and "harness_exception" in json.dumps(e[0]["flags"]) and len(rows("t10", "results.jsonl")) == 4, (e, fin)
+assert (TMP / "t10" / "manifest_final.json").exists()
+
+# 11. A long episode is not silent: a start line naming the image build, then "still working" heartbeats.
+import contextlib, io  # noqa: E402
+runner.HEARTBEAT_S = 0.05
+runner.run_one = fake_factory([{"sleep": 0.3}])
+STATE["key_after"] = 10.0 + 1.0
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    runner.main(["x", "--run-id", "t11", "--out", str(TMP / "t11"), "--attempts", "1", "--cap", "100", "--concurrency", "1",
+                 "--arms", "arm-a", "--tasks", "web-01-exact-payment-status", "--tasks-root", str(PACK), "--high-end", "arm-a=1.0"])
+log = err.getvalue()
+assert "started 1: arm-a web-01-exact-payment-status a1 (its first attempt builds the task's Docker image" in log, log
+assert log.count("still working: 1 episode(s) running") >= 3, log
+runner.HEARTBEAT_S = 60
+shutil.rmtree(TMP, ignore_errors=True)
+print("runner tests: 11 scenarios passed")
