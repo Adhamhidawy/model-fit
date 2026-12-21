@@ -1,0 +1,74 @@
+{
+  "claude-code": {
+    "installed": true,
+    "error": null,
+    "models": [
+      {
+        "id": "claude-haiku-5-5",
+        "label": "Haiku 5.5",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      {
+        "id": "claude-opus-5-5",
+        "label": "Opus 5.5",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    ]
+  },
+  "codex": {
+    "installed": true,
+    "error": null,
+    "models": [
+      {
+        "id": "gpt-6-luna",
+        "label": "GPT-6-Luna",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    ]
+  },
+  "opencode": {
+    "installed": true,
+    "error": null,
+    "models": [
+      {
+        "id": "opencode-go/deepseek-v4.1-flash",
+        "label": "x",
+        "efforts": [
+          "default"
+        ],
+        "any_variant": true
+      },
+      {
+        "id": "opencode/deepseek-v4.1-flash-free",
+        "label": "x",
+        "efforts": [
+          "default"
+        ],
+        "any_variant": true
+      }
+    ]
+  },
+  "agy": {
+    "installed": false,
+    "error": null,
+    "models": []
+  }
+}

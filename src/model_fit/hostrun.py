@@ -55,7 +55,7 @@ def arm_spec(text: str) -> dict:
     for k in ("harness", "model", "effort", "access"):
         if k not in spec:
             raise SystemExit(f"host arm is missing `{k}`")
-    if spec["harness"] not in ("claude-code", "codex"):
+    if spec["harness"] not in HARNESSES:
         raise SystemExit(f"unknown harness {spec['harness']!r}")
     if spec["access"] != "native-login":
         raise SystemExit("host arms run only with access: native-login (API-key arms run in Harbor)")
@@ -188,6 +188,52 @@ def codex_command(spec, prompt, ws):
              prompt], penv)
 
 
+HARNESSES = ("claude-code", "codex", "opencode", "agy")
+# OpenCode V2 permissions (last match wins) and hard policies: no reads or writes outside the workspace, no web, no
+# code-mode runtime (it has fetch), no browser, MCP, skills, or subagents (a subagent's tokens and cost would be missed).
+OPENCODE_CONFIG = {
+    "snapshots": False, "websearch": False,
+    "permissions": [{"action": a, "resource": "*", "effect": "deny"} for a in
+                    ("external_directory", "webfetch", "websearch", "execute", "browser", "skill", "subagent", "generate_image")],
+    "policies": [{"action": "tool.use", "resource": f"{a}:*", "effect": "deny"} for a in ("external_directory", "webfetch", "websearch")]
+                + [{"action": "mcp.use", "resource": "*", "effect": "deny"}, {"action": "skill.use", "resource": "*", "effect": "deny"}]}
+# Antigravity: file tools held to the workspace, URL and MCP access denied, shell commands in its Seatbelt sandbox
+# (no network). The user's own Antigravity rules and skills still load: there is no switch for them.
+AGY_SETTINGS = {"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True, "allowNonWorkspaceAccess": False,
+                "useG1Credits": False,
+                "permissions": {"allow": ["command(*)"], "deny": ["read_url(*)", "execute_url(*)", "mcp(*)"]}}
+
+
+# OpenCode's shell has no OS sandbox. These rules refuse commands that name another user folder, a volume, a URL, or a
+# download tool, then allow commands that name this workspace (last match wins). They match the command text, so they
+# stop plain attempts, not a determined one; the outside-path and network flags still record what ran.
+SHELL_DENY = ("*/Users/*", "*/Volumes/*", "*~/*", "*$HOME*", "*${HOME}*", "*http://*", "*https://*", "*curl*", "*wget*")
+
+
+def opencode_config(ws: Path) -> dict:
+    cfg = json.loads(json.dumps(OPENCODE_CONFIG))
+    cfg["permissions"] += [{"action": "shell", "resource": r, "effect": "deny"} for r in SHELL_DENY]
+    cfg["permissions"] += [{"action": "shell", "resource": f"*{ws}*", "effect": "allow"}]
+    return cfg
+
+
+def opencode_command(spec, prompt, ws: Path):
+    penv = private_env(ws)
+    cfg = ws / PRIVATE / "opencode-config"  # replaces the user's ~/.config/opencode for this run (logins stay in its database)
+    cfg.mkdir(parents=True, exist_ok=True)
+    model = spec["model"] + (f"#{spec['effort']}" if spec["effort"] not in ("default", "") else "")
+    # --standalone: a private server reads this environment; the user's background service or app would ignore it.
+    return (["opencode", "run", "--standalone", "--archived", "--title", f"model-fit {ws.name}", "--model", model,
+             "--format", "json", prompt],
+            {**penv, "OPENCODE_CONFIG_DIR": str(cfg), "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+             "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(ws))})
+
+
+def agy_command(spec, prompt, ws: Path):
+    return (["agy", "-p", prompt, "--model", spec["model"], "--output-format", "stream-json", "--mode", "accept-edits",
+             "--sandbox", "--disable-slash-commands", "--settings", json.dumps(AGY_SETTINGS)], private_env(ws))
+
+
 def outside_paths(commands, ws: Path):
     """Absolute paths in the agent's commands that point outside the workspace and the system/toolchain folders."""
     found = set()
@@ -257,14 +303,15 @@ def parse_codex(lines):
 
 def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> dict:
     host_dir.mkdir(parents=True, exist_ok=True)
-    if spec["harness"] == "claude-code":
-        cmd, extra = claude_command(spec, prompt, ws)
-        env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-    else:
-        cmd, extra = codex_command(spec, prompt, ws)
-        env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY",)}
+    h = spec["harness"]
+    build, drop = {"claude-code": (claude_command, ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")),
+                   "codex": (codex_command, ("OPENAI_API_KEY",)),
+                   "opencode": (opencode_command, ("OPENCODE_API_KEY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR")),
+                   "agy": (agy_command, ("GEMINI_API_KEY", "GOOGLE_API_KEY"))}[h]
+    cmd, extra = build(spec, prompt, ws)
+    env = {k: v for k, v in os.environ.items() if k not in drop}  # the tool's own login only: no API key slips in
     env.update(extra)
-    transcript = host_dir / ("claude.jsonl" if spec["harness"] == "claude-code" else "codex.jsonl")
+    transcript = host_dir / ("claude.jsonl" if h == "claude-code" else f"{h}.jsonl")
     started = time.time()
     timed_out = False
     with transcript.open("w") as f, open(host_dir / "stderr.txt", "w") as ferr:
@@ -276,18 +323,111 @@ def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> 
             code, timed_out = p.wait(), True
     seconds = round(time.time() - started, 1)
     lines = transcript.read_text().splitlines()
-    meta = parse_claude(lines) if spec["harness"] == "claude-code" else parse_codex(lines)
+    meta = PARSERS[h](lines)
     meta.update(harness=spec["harness"], model_sent=spec["model"], effort_sent=spec["effort"], access="native-login",
                 exit_code=code, timed_out=timed_out, agent_seconds=seconds,
                 cli_version=subprocess.run([cmd[0], "--version"], capture_output=True, text=True).stdout.strip()[:80],
-                outside_paths=outside_paths(meta["commands"], ws))
+                outside_paths=outside_paths(meta["commands"], ws),
+                network_commands=[c[:200] for c in meta["commands"] if NETWORK_CMD.search(c or "")][:10])
     if spec["harness"] == "claude-code" and meta.get("tools_available") is not None:
         meta["extra_tools"] = sorted(set(meta["tools_available"]) - set(ALLOWED_CLAUDE_TOOLS))
+    elif h in ("opencode", "agy"):
+        # These tools can't be cut down to a fixed list, so what counts is what the agent used: any web, browser, MCP,
+        # or subagent tool is flagged for review.
+        meta["extra_tools"] = sorted({x for x in meta.get("tools_used") or [] if x and RISKY_TOOL.search(x)})
     if spec["harness"] == "codex":
         meta["readable_roots"] = toolchain_roots()
     meta["n_commands"] = len(meta.pop("commands"))
     meta["blocked_hosts"] = sorted(set(meta.get("blocked_hosts") or []))
     return meta
+
+
+# Commands that reach for the network. Claude Code and Codex block them; OpenCode has no shell sandbox, so for it this
+# flag is the only signal. A flag sends the attempt to review; it never changes the result.
+NETWORK_CMD = re.compile(r"\b(curl|wget|nc|ncat|ssh|scp|rsync)\b|https?://|\bgit\s+(clone|fetch|pull|push)\b|"
+                         r"\b(npm|pnpm|yarn)\s+(install|i|add)\b|\bpip3?\s+install\b")
+RISKY_TOOL = re.compile(r"web|url|browser|fetch|mcp|subagent|search_marketplace|send_message|schedule", re.I)
+
+
+def _cmd_of(inp: dict) -> str:
+    for k in ("command", "CommandLine", "filePath", "file_path", "path", "Path", "AbsolutePath", "TargetFile", "Url", "url",
+              "pattern", "SearchPath", "DirectoryPath"):
+        if inp.get(k):
+            return str(inp[k])
+    return json.dumps(inp)[:200]
+
+
+def parse_opencode(lines):
+    """`opencode run --format json`: step_finish carries tokens and cost per step (summed here; there is no run total),
+    tool_use carries each tool call, error carries a failure."""
+    out = {"turns": 0, "usage": {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+                                 "output_tokens": 0, "reasoning_output_tokens": 0},
+           "cost_usd": 0.0, "result_error": None, "commands": [], "tools_used": [], "denials": 0, "blocked_hosts": []}
+    for l in lines:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        t, part = e.get("type"), e.get("part") or {}
+        if t == "step_finish":
+            out["turns"] += 1
+            tk = part.get("tokens") or {}
+            u = out["usage"]
+            u["input_tokens"] += tk.get("input") or 0
+            u["cache_read_input_tokens"] += (tk.get("cache") or {}).get("read") or 0
+            u["cache_creation_input_tokens"] += (tk.get("cache") or {}).get("write") or 0
+            u["output_tokens"] += tk.get("output") or 0
+            u["reasoning_output_tokens"] += tk.get("reasoning") or 0
+            out["cost_usd"] += part.get("cost") or 0
+        elif t == "tool_use":
+            st = part.get("state") or {}
+            out["commands"].append(_cmd_of(st.get("input") or {}))
+            out["tools_used"].append(part.get("tool"))
+            if st.get("status") == "error" and re.search(r"denied|permission|not allowed|rejected|policy", json.dumps(st.get("error")), re.I):
+                out["denials"] += 1
+        elif t == "error":
+            out["result_error"] = json.dumps(e.get("error"))[:400]
+    out["cost_usd"] = round(out["cost_usd"], 6)
+    return out
+
+
+def parse_agy(lines):
+    """`agy -p --output-format stream-json`: init (model, tools), step_update (tool calls; a step appears ACTIVE then
+    DONE, counted once), result (status, usage, denied_actions). Input is new tokens only, cache reads come on top, and
+    output includes thinking (checked against a real run's per-step usage)."""
+    out = {"turns": 0, "usage": {}, "result_error": None, "commands": [], "tools_used": [], "denials": 0, "blocked_hosts": [],
+           "model": None, "tools_available": None, "denied_actions": []}
+    for l in lines:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        ev = e.get("event")
+        if ev == "init":
+            i = e.get("init") or {}
+            out.update(model=i.get("model"), tools_available=i.get("tools"))
+        elif ev == "step_update":
+            s = e.get("step_update") or {}
+            if s.get("step_type") == "tool" and s.get("state") in ("DONE", "ERROR"):
+                ti = s.get("tool_info") or {}
+                out["commands"].append(_cmd_of(ti.get("parameters") or {}))
+                out["tools_used"].append(s.get("tool_name"))
+                if s.get("state") == "ERROR" and re.search(r"permission|denied", json.dumps(ti.get("error")), re.I):
+                    out["refused_steps"] = out.get("refused_steps", 0) + 1
+        elif ev == "result":
+            r = e.get("result") or {}
+            u = r.get("usage") or {}
+            out["turns"] = r.get("num_turns") or 0
+            out["usage"] = {**u, "cache_read_input_tokens": u.get("cache_read_tokens") or 0,
+                            "reasoning_output_tokens": u.get("thinking_tokens") or 0}
+            out["denied_actions"] = r.get("denied_actions") or []
+            out["denials"] = max(len(out["denied_actions"]), out.get("refused_steps", 0))
+            if r.get("status") != "SUCCESS":
+                out["result_error"] = (r.get("status") or "") + " " + json.dumps(r.get("error"))[:300]
+    return out
+
+
+PARSERS = {"claude-code": parse_claude, "codex": parse_codex, "opencode": parse_opencode, "agy": parse_agy}
 
 
 APP_PATH = re.compile(r"(?<![\w/.-])/app(?=$|[/\s.,;:)'\"`])")

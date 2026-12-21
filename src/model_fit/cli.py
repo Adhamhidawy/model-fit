@@ -71,9 +71,18 @@ def cmd_doctor(a):
     add("OK" if shutil.which("uv") else "WARN", "uv " + ("found" if shutil.which("uv") else "not found"),
         "" if shutil.which("uv") else "install uv: https://docs.astral.sh/uv/")
     add("OK", f"mini-swe-agent {runner.MINI_VERSION} (installed by Harbor inside each task container)")
+    from . import detect
+    names = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
+    found = detect.detect(refresh=True)
+    for tool in detect.TOOLS:
+        v = found.get(tool) or {}
+        if v.get("installed"):
+            add("OK" if v["models"] else "WARN", f"{names[tool]}: {len(v['models'])} models you can compare",
+                "" if v["models"] else (v.get("error") or "sign in to it, then run `model-fit doctor` again"))
     key, src = keys.get_key()
     if not key:
-        add("FAIL", "No OpenRouter key", "run `model-fit auth`")
+        add("WARN", "No OpenRouter key: your own tools' models work without one",
+            "add one with `model-fit auth` to also compare OpenRouter models")
     else:
         info = openrouter.key_info(key)
         if info is None:
@@ -104,12 +113,12 @@ def _run_dir(run):
 
 
 def cmd_run(a):
-    if a.decision:
+    if a.plan:
         from . import flow
-        r = flow.run(Path(a.decision), run_id=a.run_id, concurrency=a.concurrency, log=print)
+        r = flow.run(Path(a.plan), run_id=a.run_id, concurrency=a.concurrency, log=print)
         return 0 if r.get("reconciled") is not False else 1
     if not a.arms:
-        raise SystemExit("give --arms, or --decision with a sealed decision file")
+        raise SystemExit("give --plan with a sealed plan file (model-fit init), or --arms")
     if a.cap is None:
         raise SystemExit("give --cap (a hard dollar cap for the whole run)")
     tasks_root = Path(a.tasks_dir).resolve() if a.tasks_dir else paths.packs_dir() / a.pack
@@ -133,20 +142,13 @@ def cmd_run(a):
     return 0 if final.get("reconciled_with_key_usage") is not False and not final.get("stopped") else 1
 
 
-def cmd_report(a):
+def cmd_results(a):
+    from . import results, review
     d = _run_dir(a.run)
     if not (d / "manifest.json").exists():
         raise SystemExit(f"no run at {d}")
-    if a.receipt:
-        from . import flow
-        if not (d / "receipt.json").exists():
-            raise SystemExit(f"{d.name} has no receipt (it was not run from a decision file)")
-        from . import review
-        r = json.loads((d / "receipt.json").read_text())
-        print("\n".join([flow.render(r), "", *review.receipt_lines(r)]))
-        return 0
-    s = report.summarize(d)
-    print(json.dumps(s, indent=2) if a.json else report.render(s))
+    r = results.build(d)
+    print(json.dumps(r, indent=2) if a.json else results.render(r, review.lines(r)))
     return 0
 
 
@@ -158,8 +160,8 @@ def cmd_review(a):
         for t_, why in res["refused"]:
             print(f"refused {t_}: {why}", file=sys.stderr)
         print(f"Stored {len(res['stored'])} review(s): {', '.join(res['stored']) or 'none'}")
-        r = json.loads((d / "receipt.json").read_text())
-        print("\n".join(review.receipt_lines(r)))
+        from . import results
+        print("\n".join(review.lines(results.build(d))))
         return 1 if res["refused"] and not res["stored"] else 0
     out = review.build_page(d, Path(a.out) if a.out else None)
     print(f"Review page: {out}")
@@ -178,15 +180,48 @@ def cmd_init(a):
     from . import flow
     root = _tasks_root(a)
     tasks = sorted(t.name for t in root.iterdir() if (t / "task.toml").exists()) if a.tasks == "all" else a.tasks.split(",")
-    flow.init(Path(a.out), a.incumbent, a.challengers.split(","), root, tasks,
-              must_pass=a.must_pass.split(",") if a.must_pass else None, bar=a.bar, min_gain=a.gain, cap_usd=a.cap, attempts=a.attempts)
-    print(f"Decision file sealed: {a.out}")
+    models = [m.strip() for m in a.models.split(",") if m.strip()]
+    flow.init(Path(a.out), models, root, tasks, cap_usd=a.cap, attempts=a.attempts)
+    print(f"Plan sealed: {a.out} ({len(models)} model{'s' * (len(models) != 1)}, {len(tasks)} task{'s' * (len(tasks) != 1)}, "
+          f"{a.attempts} attempt{'s' * (a.attempts != 1)} each, cap ${a.cap:.2f})")
     return 0
 
 
 def cmd_price(a):
     from . import flow
-    flow.price(Path(a.decision), smoke_task=a.smoke_task, log=print)
+    flow.price(Path(a.plan), smoke_task=a.smoke_task, log=print)
+    return 0
+
+
+def cmd_install(a):
+    from . import install
+    names = install.NAMES
+    tools = a.tool or None
+    res = install.install(tools)
+    if not res:
+        print("No supported AI tool found here (Claude Code, Codex, OpenCode, Antigravity). The chat works anyway: run model-fit.")
+        return 0
+    for tool, written in res.items():
+        print(f"{names[tool]}: installed the model-fit skill and {len(written) - 1} commands")
+    print("\nStart a new session in any of them (CLI or desktop app) and type /model-fit-setup, or just ask to use model-fit.")
+    print("Tip: a small model at low effort is enough to drive model-fit; the models you compare are set separately.")
+    if install.old_claude_plugin():
+        print("\nYou also have the older Claude Code plugin installed, so the skill would show twice. Remove it with:\n"
+              "  claude plugin uninstall model-fit@model-fit\n  claude plugin marketplace remove model-fit")
+    return 0
+
+
+def cmd_uninstall(a):
+    from . import install
+    for tool, gone in install.uninstall(a.tool or None).items():
+        print(f"{install.NAMES[tool]}: removed {len(gone)} file(s)")
+    return 0
+
+
+def cmd_chat(a):
+    from . import chat
+    out = chat.start(model_key=a.model, cost_limit=a.cost_limit)
+    print(f"Chat saved: {out}", file=sys.stderr)
     return 0
 
 
@@ -215,6 +250,16 @@ def cmd_text(a):
     msg = repotask.git(Path(src), "log", "-1", "--format=%s%n%b", fix)
     l = repotask.links(msg)
     mat = instructions.material(Path(src), task, l["issues"], l["prs"])
+    if mat["kind"] != "issue" and not keys.get_key()[0]:
+        # No OpenRouter key: the AI tool driving model-fit (or the person) drafts from exactly what the cheap model would
+        # get, the PR description and the new tests, never the fix. The person still approves the text.
+        m = task / "text.material.md"
+        m.write_text(instructions.DRAFT_PROMPT + instructions.draft_source(mat) + "\n")
+        print("No OpenRouter key, so model-fit can't draft this text itself. Draft it from the material below (the PR")
+        print("description and the new tests, never the fix), save it to a file, show it to the person, and approve it with:")
+        print(f"  model-fit text {task} --approve <file>\n")
+        print(m.read_text())
+        return 0
     text = mat["text"] if mat["kind"] == "issue" else instructions.draft(mat)["text"]
     (task / "text.proposed.md").write_text(text + "\n")
     print(f"source: {'the linked issue, verbatim' if mat['kind'] == 'issue' else 'a draft from the PR description and the test (never the fix)'}"
@@ -227,7 +272,7 @@ def cmd_text(a):
 def cmd_models(a):
     from . import prices, registry
     t = registry.table()
-    print("OpenRouter models (mini-swe-agent in Docker). Arm name: <key>@<effort>")
+    print("OpenRouter models (mini-swe-agent in Docker, needs an OpenRouter key). Name: <key>@<effort>")
     for r in t["openrouter"]:
         try:
             pin, pout, _ = prices.per_million(prices.endpoint(r["price_id"], r["provider"]) or {}) if a.prices else (None, None, None)
@@ -237,9 +282,21 @@ def cmd_models(a):
         eff = ", ".join(r["efforts"]) or f"none checked yet (candidates: {', '.join(r.get('candidate_efforts') or [])})"
         print(f"  {r['key']:20} {r['label']:24} {r['tier']:6} {price:22} efforts: {eff}"
               + (f"  [checked {r['checked']}]" if r.get("checked") else ""))
-    print("Your own CLIs under your login (delegated). Arm name: claude-code.<model>@<effort> or codex.<model>@<effort>")
-    for r in t["host"]:
-        print(f"  {r['harness']}.{r['model']:22} efforts: {', '.join(r['efforts'])}" + (f"  [checked {r['checked']}]" if r.get("checked") else ""))
+    from . import detect, keys
+    d = detect.detect(refresh=a.refresh)
+    names = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
+    for tool in detect.TOOLS:
+        v = d.get(tool) or {}
+        if not v.get("installed"):
+            print(f"{names[tool]}: not installed")
+            continue
+        how = "@<variant> or @default" if tool == "opencode" else ("@default (the id carries the effort)" if tool == "agy" else "@<effort>")
+        print(f"{names[tool]}, under your own login. Name: {tool}.<model>{how}" + (f"  [{v['error']}]" if v.get("error") else ""))
+        for mdl in v["models"]:
+            eff = "" if mdl["efforts"] == ["default"] else f"  efforts: {', '.join(mdl['efforts'])}"
+            print(f"  {tool}.{mdl['id']}{eff}")
+    if keys.get_key()[0] is None:
+        print("(The OpenRouter models above need an OpenRouter key: model-fit auth. Your own tools' models do not.)")
     print("Any other OpenRouter model: or.<id>@default (paste an id or its openrouter.ai page URL).")
     return 0
 
@@ -313,15 +370,15 @@ def cmd_gate(a):
 def main(argv=None):
     p = argparse.ArgumentParser(prog="model-fit", description="Find which model, effort, and harness is enough for your own coding tasks.")
     p.add_argument("--version", action="version", version=f"model-fit {__version__}")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("auth", help="store your OpenRouter key in the macOS keychain (hidden prompt)")
     s.add_argument("--delete", action="store_true", help="remove the stored key")
     s.set_defaults(fn=cmd_auth)
     sub.add_parser("doctor", help="check Docker, Harbor, and the key (the key is never printed)").set_defaults(fn=cmd_doctor)
     sub.add_parser("list", help="list task packs and arms").set_defaults(fn=cmd_list)
-    s = sub.add_parser("run", help="run arms on tasks and print the receipt")
-    s.add_argument("--arms", help="comma-separated arm names (see `model-fit models`)")
-    s.add_argument("--decision", help="a sealed decision file: arms, tasks, attempts, and cap come from it; ends in the receipt")
+    s = sub.add_parser("run", help="run a sealed plan and print the results")
+    s.add_argument("--plan", "--decision", dest="plan", help="a sealed plan file: models, tasks, attempts, and cap come from it")
+    s.add_argument("--arms", help="comma-separated model names (see `model-fit models`), for a run without a plan")
     s.add_argument("--pack", default="demo", help="a bundled task pack (default: demo)")
     s.add_argument("--tasks-dir", help="a folder of Harbor tasks instead of a bundled pack")
     s.add_argument("--tasks", default="all", help="comma-separated task names or prefixes (e.g. web-02), or 'all'")
@@ -335,29 +392,36 @@ def main(argv=None):
     s.add_argument("--run-id")
     s.add_argument("--resume", action="store_true")
     s.set_defaults(fn=cmd_run)
-    s = sub.add_parser("start", help="the setup wizard: models, efforts, tasks, decision, price, run, receipt")
+    for name, fn, what in (("install", cmd_install, "put the model-fit skill and commands into every installed AI tool"),
+                           ("uninstall", cmd_uninstall, "remove what model-fit install wrote")):
+        s = sub.add_parser(name, help=what)
+        s.add_argument("--tool", action="append", choices=["claude-code", "codex", "opencode", "agy"],
+                       help="only this tool (repeatable); default: every installed tool")
+        s.set_defaults(fn=fn)
+    s = sub.add_parser("chat", help="chat with a cheap model that runs model-fit for you (also: model-fit with no command)")
+    s.add_argument("--model", default="deepseek-1214@high", help="the driver model (an OpenRouter model, default DeepSeek V4.1 Flash 1214)")
+    s.add_argument("--cost-limit", type=float, default=0.5, help="stop the chat's own model calls at this many dollars")
+    s.set_defaults(fn=cmd_chat)
+    s = sub.add_parser("start", help="the setup wizard: models, efforts, tasks, plan, price, run, results")
     s.add_argument("--answers", help="replay a JSON file of answers (scripted session)")
-    s.add_argument("--out", default="model-fit.decision.json")
+    s.add_argument("--out", default="model-fit.plan.json")
     s.set_defaults(fn=cmd_start)
-    s = sub.add_parser("init", help="write the sealed decision file before any spend")
-    s.add_argument("--incumbent", required=True)
-    s.add_argument("--challengers", required=True)
+    s = sub.add_parser("init", help="write the sealed run plan (models, tasks, attempts, cap) before any spend")
+    s.add_argument("--models", required=True, help="comma-separated model names to compare (see `model-fit models`)")
     s.add_argument("--pack", default="demo")
     s.add_argument("--tasks-dir")
     s.add_argument("--tasks", default="all")
-    s.add_argument("--must-pass")
-    s.add_argument("--bar", type=float, help="the solve rate (percent) a switch must reach")
-    s.add_argument("--gain", type=float, default=0, help="points of solve rate that would justify a switch")
-    s.add_argument("--cap", type=float, required=True)
+    s.add_argument("--cap", type=float, required=True, help="hard dollar cap for the whole run")
     s.add_argument("--attempts", type=int, default=3)
-    s.add_argument("--out", default="model-fit.decision.json")
+    s.add_argument("--out", default="model-fit.plan.json")
     s.set_defaults(fn=cmd_init)
-    s = sub.add_parser("price", help="one smoke episode per paid arm, then a projection against the cap")
-    s.add_argument("decision")
+    s = sub.add_parser("price", help="one smoke episode per paid model, then a projection against the cap")
+    s.add_argument("plan")
     s.add_argument("--smoke-task")
     s.set_defaults(fn=cmd_price)
-    s = sub.add_parser("models", help="the curated models and host CLIs, with checked effort levels")
+    s = sub.add_parser("models", help="the curated OpenRouter models and every installed tool's own models")
     s.add_argument("--prices", action="store_true", help="fetch today's prices (network)")
+    s.add_argument("--refresh", action="store_true", help="ask each tool again instead of using the list cached for an hour")
     s.set_defaults(fn=cmd_models)
     s = sub.add_parser("probe-efforts", help="check which effort levels a model accepts and which differ (paid, capped)")
     s.add_argument("model")
@@ -382,12 +446,14 @@ def main(argv=None):
     s.add_argument("--attempts", type=int, default=3)
     s.add_argument("--concurrency", type=int, default=3)
     s.set_defaults(fn=cmd_gate)
-    s = sub.add_parser("report", help="print the receipt for a run (id or folder)")
-    s.add_argument("run")
-    s.add_argument("--json", action="store_true")
-    s.add_argument("--receipt", action="store_true", help="print the receipt (verdict sentences) of a decision run")
-    s.set_defaults(fn=cmd_report)
-    s = sub.add_parser("review", help="build a run's review page (deciding tasks first), or store the labels exported from it")
+    for name in ("results", "report"):
+        s = sub.add_parser(name, help="show a run's results: each model's scores, cost, time, and tokens, and each task"
+                           if name == "results" else "same as results")
+        s.add_argument("run")
+        s.add_argument("--json", action="store_true")
+        s.add_argument("--receipt", action="store_true", help=argparse.SUPPRESS)
+        s.set_defaults(fn=cmd_results)
+    s = sub.add_parser("review", help="build a run's review page (tasks where the models disagreed first), or store the labels exported from it")
     s.add_argument("run")
     s.add_argument("--labels", help="the labels file exported from the review page")
     s.add_argument("--out", help="where to write the page (default: the run folder)")
@@ -400,7 +466,16 @@ def main(argv=None):
     s.add_argument("--kind")
     s.set_defaults(fn=cmd_text)
     a = p.parse_args(argv)
-    return a.fn(a)
+    if a.cmd is None:  # plain `model-fit` opens the chat
+        a = p.parse_args(["chat"])
+    try:
+        return a.fn(a)
+    except PermissionError as e:
+        # Seen 2026-12-21: Antigravity ran model-fit inside its terminal sandbox, which can't read ~/.model-fit.
+        print(f"model-fit was not allowed to reach {e.filename or 'a file it needs'}.\n"
+              "If an AI tool is running model-fit for you inside its sandbox (Codex and Antigravity do by default), let "
+              "model-fit's commands run outside it: model-fit needs Docker and its own folder, ~/.model-fit.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+os.environ["MODEL_FIT_DETECTED"] = str(Path(__file__).resolve().parent / "fixtures" / "detected.json")  # no real tool calls
 os.environ["MODEL_FIT_HOME"] = tempfile.mkdtemp(prefix="mf-reg-")
 # A user-level row with a candidate level that no probe has checked yet (rows in MODEL_FIT_HOME/models.json win).
 import json  # noqa: E402
@@ -38,7 +39,10 @@ refused("or.openai/gpt-latest@default", ["floating"])
 refused("deepseek-latest@high", ["floating"])
 refused("nosuch@high", ["not in the curated list"])
 refused("or.qwen/qwen3.8-flash-next@high", ["default effort"])
-refused("codex.gpt-6-luna@max", ["not listed"])
+refused("codex.gpt-6-luna@ultra", ["not listed"])
+refused("agy.gemini-4-neon-high@default", ["not installed"])
+refused("claude-code.claude-sonnet-9@low", ["lists no model"])
+assert registry.resolve("opencode.opencode-go/deepseek-v4.1-flash@high")["effort"] == "high"  # OpenCode refuses unknown variants itself
 
 # 3. Model page URLs and ids parse; junk and aliases do not.
 assert registry.parse_model_input("https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214") == "deepseek/deepseek-v4.1-flash-1214"

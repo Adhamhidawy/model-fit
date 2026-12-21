@@ -1,0 +1,24 @@
+# What it costs
+
+## OpenRouter models
+
+They're billed to your OpenRouter key. Before a run, `model-fit price` spends one short attempt per paid model on one task and estimates the whole run as that cost × tasks × attempts × 2. If the estimate is over your cap, the run won't start, and during a run model-fit won't start an attempt that could push spending past the cap.
+
+In my runs, one DeepSeek V4.1 Flash 1214 attempt cost from $0.0066 (a demo task, solved quickly) to $0.148 (a hard task where it hit the 100-call limit). Drafting a task description with the same model costs under a cent. After each run, model-fit checks that its own sum matches the change in your key's usage.
+
+## Your own tools
+
+Claude Code, Codex, OpenCode, and Antigravity have no per-attempt bill: they use your plan's allowance. The price step tells you how many attempts will run on each of your tools before you say yes.
+
+After the run, model-fit shows an estimated cost: the tokens each tool reported, priced at the vendor's official API list price from a dated sheet (`src/model_fit/data/prices/official-2026-12-21.json`, with the source page for each vendor). It's always marked as an estimate, because your plan bills differently.
+
+- Claude Code: input, cache writes (5-minute and 1-hour priced separately), cache reads, and output. Haiku 5.5's higher price for prompts over 100,000 tokens isn't applied, because the tool reports request sizes for its last request only.
+- Codex: input, cached input, and output. The higher rate above 272,000 input tokens in one request isn't applied, because Codex reports usage per turn.
+- Antigravity: new input, cache reads, and output (checked against its per-step usage).
+- OpenCode: OpenCode's own reported cost. That's a real charge on its pay-per-token models, your allowance on OpenCode Go, and "free" for its free models.
+
+A model with no published price gets no estimate, and the results say why.
+
+## The chat
+
+The chat's own model (DeepSeek V4.1 Flash 1214) stops at 50 cents per chat by default. A typical chat costs a few cents.

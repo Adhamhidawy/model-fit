@@ -13,6 +13,7 @@ from pathlib import Path
 HOME = Path(tempfile.mkdtemp(prefix="mf-price-home-"))
 os.environ["MODEL_FIT_HOME"] = str(HOME)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+os.environ["MODEL_FIT_DETECTED"] = str(Path(__file__).resolve().parent / "fixtures" / "detected.json")  # no real tool calls
 from model_fit import classify, flow, paths  # noqa: E402
 
 # 1. The provider's own words, from the real log line (request ids cut). The innermost message is the provider's.
@@ -31,7 +32,7 @@ assert (flow.smoke_limit(0.5), flow.smoke_limit(1.0), flow.smoke_limit(20)) == (
 # 5. flow.price under a $0.50 cap: each paid arm is reserved $0.25, so after one $0.0066 smoke attempt a rerun still
 #    fits ($0.0066 + $0.25 <= $0.50). A failed arm is reported with the provider's words.
 dec = HOME / "d.json"
-flow.init(dec, "deepseek-1214@high", ["minimax-m3.1-flash@medium"], paths.packs_dir() / "demo",
+flow.init(dec, ["deepseek-1214@high", "minimax-m3.1-flash@medium"], paths.packs_dir() / "demo",
           ["web-02-yearly-numbering", "web-04-overdue-fields"], cap_usd=0.5, attempts=1)
 seen = {}
 

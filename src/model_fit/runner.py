@@ -103,7 +103,7 @@ def model_of(arm):
 
 
 def host_cli_versions(arms):
-    binaries = {"claude-code": "claude", "codex": "codex"}
+    binaries = {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "agy": "agy"}
     harnesses = sorted({hostrun.arm_spec(paths.arm_config(a).read_text())["harness"] for a in arms if is_host_arm(a)})
     return {h: cmd_out([binaries[h], "--version"]) for h in harnesses}
 

@@ -1,9 +1,9 @@
 """Review page and optional-review rules, with values worked out by hand.
 
-Fixture: 5 own tasks (x-dec, y-dec, c-nobody, b-flag, a-rest) and an incumbent "inc" against one challenger "ch",
+Fixture: 5 own tasks (x-dec, y-dec, c-nobody, b-flag, a-rest) and two models, "inc" and "ch",
 1 attempt each:
-  x-dec   inc solved, ch failed   -> regression  -> decided the result
-  y-dec   inc failed, ch solved   -> fixed       -> decided the result
+  x-dec   inc solved, ch failed   -> the models disagreed
+  y-dec   inc failed, ch solved   -> the models disagreed
   c-nobody  both failed             -> still failing, nobody solved it
   b-flag    both solved, ch's row carries suspicious_commands -> review flags
   a-rest    both solved             -> the rest
@@ -19,7 +19,7 @@ from pathlib import Path
 HOME = Path(tempfile.mkdtemp(prefix="mf-review-home-"))
 os.environ["MODEL_FIT_HOME"] = str(HOME)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from model_fit import receipt, review  # noqa: E402
+from model_fit import results, review  # noqa: E402
 
 ROOT = Path(tempfile.mkdtemp(prefix="mf-review-tasks-"))
 TASKS = ["x-dec", "y-dec", "c-nobody", "b-flag", "a-rest"]
@@ -39,28 +39,27 @@ SOLVED = {("inc", "x-dec"): True, ("ch", "x-dec"): False, ("inc", "y-dec"): Fals
 rows = [{"arm": a, "task": t, "attempt": 1, "scored": True, "solved": s, "class": "solved" if s else "failed",
          "cost_billed": 0.01, "flags": [{"suspicious_commands": ["git log"]}] if (a, t) == ("ch", "b-flag") else []}
         for (a, t), s in SOLVED.items()]
-decision = {"incumbent": "inc", "challengers": ["ch"], "must_pass": [], "bar": None, "min_gain": 0,
-            "tasks": TASKS, "tasks_root": str(ROOT)}
-rec = receipt.build(rows, decision, {}, "h", "2026-12-17")
-rec["run"] = "run-test"
+run_dir = HOME / "runs" / "run-test"
+run_dir.mkdir(parents=True)
+(run_dir / "manifest.json").write_text(json.dumps({"arm_configs": {"inc": "x", "ch": "x"}, "tasks": {t: "h" for t in TASKS},
+                                                   "attempts": 1, "tasks_root": str(ROOT), "started_at": "2026-12-17T10:00:00+00:00"}))
+(run_dir / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+rec = results.build(run_dir)
 
-# 1. Order: deciding tasks first, then nobody solved, then review flags, then the rest.
+# 1. Order: tasks where the models disagreed first, then nobody solved, then review flags, then the rest.
 got = [t for t, _, _ in review.order(rec, rows)]
 assert got == ["x-dec", "y-dec", "c-nobody", "b-flag", "a-rest"], got
-assert review.deciding(rec) == ["x-dec", "y-dec"]
+assert rec["disagreed"] == ["x-dec", "y-dec"]
 reasons = {t: why for t, _, why in review.order(rec, rows)}
-assert reasons["x-dec"] == "It decided the result: ch failed where inc passed.", reasons["x-dec"]
+assert reasons["x-dec"] == "The models disagreed: inc solved 1 of 1; ch solved 0 of 1.", reasons["x-dec"]
 assert reasons["b-flag"] == "Review flags: suspicious_commands.", reasons["b-flag"]
 
-# 2. The "not reviewed" line, nothing reviewed yet (worked by hand: 0 of 5; both deciding tasks unreviewed).
-lines = review.receipt_lines(rec)
-assert lines == ["Review: 0 of 5 tasks reviewed; the 2 tasks that decided the result were not: x-dec, y-dec.",
+# 2. The "not reviewed" line, nothing reviewed yet (worked by hand: 0 of 5; both disagreed tasks unreviewed).
+lines = review.lines(rec)
+assert lines == ["Review: 0 of 5 tasks reviewed; the 2 tasks where the models disagreed were not: x-dec, y-dec.",
                  "  Review them with: model-fit review run-test"], lines
 
 # 3. Labels exported from the page (hand-made file): x-dec fair, a-rest broken.
-run_dir = HOME / "runs" / "run-test"
-run_dir.mkdir(parents=True)
-(run_dir / "receipt.json").write_text(json.dumps(rec))
 labels = {"batch": "run-test", "labels": [
     {"item_id": "task:x-dec", "task_hash": review.task_hash(ROOT / "x-dec"), "label": "fair", "note": ""},
     {"item_id": "task:a-rest", "task_hash": review.task_hash(ROOT / "a-rest"), "label": "broken", "note": "test checks an unstated rule"}]}
@@ -68,10 +67,10 @@ lp = HOME / "labels.json"
 lp.write_text(json.dumps(labels))
 res = review.import_labels(run_dir, lp)
 assert res == {"stored": ["x-dec", "a-rest"], "refused": []}, res
-lines = review.receipt_lines(rec)
-assert lines == ["Review: 2 of 5 tasks reviewed; 1 of the 2 tasks that decided the result was not: y-dec.",
+lines = review.lines(rec)
+assert lines == ["Review: 2 of 5 tasks reviewed; 1 of the 2 tasks where the models disagreed was not: y-dec.",
                  "  Review them with: model-fit review run-test",
-                 "You marked broken: a-rest. The verdict above still counts it; to drop it, make a new decision file "
+                 "You marked broken: a-rest. The numbers above still count it; to drop it, write a new plan "
                  "without it and run again."], lines
 
 # 4. A label for a task that changed after the page was built is refused; a re-gate keeps the review.
@@ -87,7 +86,7 @@ assert res["stored"] == [] and res["refused"][0][0] == "y-dec", res
 assert review.task_hash(ROOT / "y-dec") == h_before  # the gate file is not part of the task as judged
 res = review.import_labels(run_dir, lp)
 assert res["stored"] == ["y-dec"], res
-assert review.receipt_lines(rec)[0] == "Review: 3 of 5 tasks reviewed; the 2 tasks that decided the result were reviewed.", review.receipt_lines(rec)
+assert review.lines(rec)[0] == "Review: 3 of 5 tasks reviewed; the 2 tasks where the models disagreed were reviewed.", review.lines(rec)
 
 # 5. Labels from another run are refused outright.
 lp.write_text(json.dumps({"batch": "run-other", "labels": []}))
@@ -99,16 +98,16 @@ except SystemExit as e:
 
 # 6. An edited task is unreviewed again (a rerun on the same task needs no review; a changed one does).
 (ROOT / "x-dec" / "tests" / "hidden" / "a.test.ts").write_text("it('works differently', () => {})\n")
-assert review.receipt_lines(rec)[0] == "Review: 2 of 5 tasks reviewed; 1 of the 2 tasks that decided the result was not: x-dec.", review.receipt_lines(rec)
+assert review.lines(rec)[0] == "Review: 2 of 5 tasks reviewed; 1 of the 2 tasks where the models disagreed was not: x-dec.", review.lines(rec)
 
 # 7. Pack tasks count as approved with the pack.
 from model_fit import paths  # noqa: E402
 pack = paths.packs_dir() / "demo"
 ptasks = sorted(p.name for p in pack.iterdir() if (p / "task.toml").exists())[:3]
-prec = dict(rec, decision=dict(decision, tasks=ptasks, tasks_root=str(pack)), comparisons={"ch": {"cells": {}, "sentence": "x"}})
-assert review.receipt_lines(prec) == ["Review: the 3 tasks come from a model-fit pack, approved with the pack."], review.receipt_lines(prec)
+prec = dict(rec, tasks=ptasks, tasks_root=str(pack), disagreed=[])
+assert review.lines(prec) == ["Review: the 3 tasks come from a model-fit pack, approved with the pack."], review.lines(prec)
 
-# 8. The page: deciding tasks first in its data, no network (a CSP that allows nothing to load), and no raw "</"
+# 8. The page: tasks where the models disagreed first in its data, no network (a CSP that allows nothing to load), and no raw "</"
 #    from the data inside the script block.
 (run_dir / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 out = review.build_page(run_dir)

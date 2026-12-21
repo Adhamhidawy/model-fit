@@ -7,7 +7,7 @@ authors = [{ name = "Adham Khaled" }]
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-dependencies = []
+dependencies = ["mini-swe-agent==2.4.6"]
 
 [project.scripts]
 model-fit = "model_fit.cli:main"

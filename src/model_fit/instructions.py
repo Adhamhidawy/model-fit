@@ -63,13 +63,18 @@ def material(repo: Path, task: Path, issues: list[str], prs: list[str]) -> dict:
     return {"kind": "draft", "pr": pr, "tests": tests, "source": pr["url"] if pr else None, "fix_date": fix_date}
 
 
+def draft_source(mat: dict) -> str:
+    """What a draft may use: the PR description and the new tests (never the fix's source diff or the commit message)."""
+    pr = mat.get("pr")
+    return (f"Pull request title: {pr['title']}\nPull request description:\n{pr['body'][:4000]}\n\n" if pr else "") + "\n\n".join(mat["tests"])
+
+
 def draft(mat: dict) -> dict:
-    """A draft from the PR description and the test (never the fix's source diff or the commit message)."""
+    """A draft by the cheap model from draft_source() alone."""
     key = keys.get_key()[0]
     if not key:
         raise SystemExit("no OpenRouter key: run `model-fit auth`")
-    pr = mat.get("pr")
-    src = (f"Pull request title: {pr['title']}\nPull request description:\n{pr['body'][:4000]}\n\n" if pr else "") + "\n\n".join(mat["tests"])
+    src = draft_source(mat)
     body = {"model": DRAFT_MODEL["id"], "messages": [{"role": "user", "content": DRAFT_PROMPT + src}], "max_tokens": 4000,
             "provider": {"only": [DRAFT_MODEL["provider"]], "allow_fallbacks": False}, "usage": {"include": True}}
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:

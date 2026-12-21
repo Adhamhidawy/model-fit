@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+os.environ["MODEL_FIT_DETECTED"] = str(Path(__file__).resolve().parent / "fixtures" / "detected.json")  # no real tool calls
 os.environ["MODEL_FIT_HOME"] = tempfile.mkdtemp(prefix="mf-wiz-")
 from model_fit import flow, runner, wizard  # noqa: E402
 
@@ -37,7 +38,7 @@ assert wizard.models_step(answers(models=["deepseek-1214@high", "muse-ember-1.1@
 # 2. A projection past the cap is refused at the price step (stand-in smoke: $0.40 per episode for the paid arm).
 root = Path(__file__).resolve().parent.parent / "src" / "model_fit" / "data" / "packs" / "demo"
 dec = tmp / "d.json"
-flow.init(dec, "deepseek-1214@high", ["claude-code.claude-haiku-5-5@low"], root,
+flow.init(dec, ["deepseek-1214@high", "claude-code.claude-haiku-5-5@low"], root,
           ["web-01-exact-payment-status", "web-02-yearly-numbering"], cap_usd=2.0, attempts=3)
 
 
@@ -59,7 +60,7 @@ assert not dec.with_suffix(".price.json").exists(), "a refused price must not be
 # 3. An edited decision file is refused before the run, and a run without a price is refused.
 refused(lambda: flow.run(dec, log=lambda m: None), ["price the run first"])
 d = json.loads(dec.read_text())
-d["decision"]["cap_usd"] = 50.0
+d["plan"]["cap_usd"] = 50.0
 dec.write_text(json.dumps(d))
 refused(lambda: flow.run(dec, log=lambda m: None), ["edited after it was sealed"])
 # 4. Typed answers (no answers file): the demo pack with spaced names, "none" lists, and a typed repo path that lists

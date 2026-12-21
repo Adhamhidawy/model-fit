@@ -20,6 +20,9 @@ ALIAS = re.compile(r"(^|[/:@.-])latest($|[/:@.-])", re.I)
 URL = re.compile(r"^https?://(?:www\.)?openrouter\.ai/(?:models/)?([\w.-]+/[\w.:-]+?)(?:/[\w-]*)?/?(?:[?#].*)?$")
 
 
+HOSTS = ("claude-code", "codex", "opencode", "agy")
+
+
 def table() -> dict:
     user = paths.home() / "models.json"  # a user's own checked rows (written by `model-fit probe-efforts`) win
     base = json.loads((paths.DATA / "models.json").read_text())
@@ -55,13 +58,20 @@ def resolve(arm: str) -> dict:
     if "@" not in arm:
         raise SystemExit(f"arm {arm!r}: write it as <model>@<effort>, e.g. deepseek-1214@high")
     model, effort = arm.rsplit("@", 1)
-    if model.startswith(("claude-code.", "codex.")):
+    if model.startswith(tuple(h + "." for h in HOSTS)):
         harness, name = model.split(".", 1)
-        rows = [r for r in table()["host"] if r["harness"] == harness and r["model"] == name]
-        if not rows:
-            raise SystemExit(f"arm {arm!r}: {harness} model {name!r} is not in the effort table")
-        if effort not in rows[0]["efforts"]:
-            raise SystemExit(f"arm {arm!r}: effort {effort!r} is not listed for {name} (allowed: {', '.join(rows[0]['efforts'])})")
+        from . import detect
+        m, d = detect.find(harness, name)
+        if not d.get("installed"):
+            raise SystemExit(f"arm {arm!r}: {harness} is not installed here")
+        if m is None:
+            raise SystemExit(f"arm {arm!r}: {harness} lists no model {name!r} (see `model-fit models`)"
+                             + (f"; {d['error']}" if d.get("error") else ""))
+        if m.get("any_variant"):
+            if not re.match(r"^[a-z0-9-]+$", effort):
+                raise SystemExit(f"arm {arm!r}: write the OpenCode variant as a plain name (e.g. @high), or @default")
+        elif effort not in m["efforts"]:
+            raise SystemExit(f"arm {arm!r}: effort {effort!r} is not listed for {name} (allowed: {', '.join(m['efforts'])})")
         return {"kind": "host", "harness": harness, "model": name, "effort": effort, "access": "native-login"}
     if model.startswith("or."):
         mid = parse_model_input(model[3:])

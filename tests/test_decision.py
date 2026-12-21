@@ -1,4 +1,4 @@
-"""Decision file: sealed before the run; any edit afterwards is refused. Run: python3 -I tests/test_decision.py"""
+"""The run plan: sealed before the run; any edit afterwards is refused. Run: python3 -I tests/test_decision.py"""
 import json
 import sys
 import tempfile
@@ -7,25 +7,32 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from model_fit import decision  # noqa: E402
 
-p = Path(tempfile.mkdtemp()) / "model-fit.decision.json"
-doc = decision.write(p, "opus-high", ["deepseek-1214-high"], ["t1", "t2", "t3"], must_pass=["t2"], bar=80, min_gain=10, cap_usd=4,
-                     tasks_root="/x/tasks", attempts=3)
-assert decision.read(p) == {"incumbent": "opus-high", "challengers": ["deepseek-1214-high"], "must_pass": ["t2"], "bar": 80,
-                            "min_gain": 10, "cap_usd": 4, "tasks": ["t1", "t2", "t3"], "tasks_root": "/x/tasks", "attempts": 3}
+p = Path(tempfile.mkdtemp()) / "model-fit.plan.json"
+decision.write(p, ["opus-5.5@high", "deepseek-1214@max"], ["t2", "t1"], cap_usd=4, tasks_root="/x/tasks", attempts=3)
+assert decision.read(p) == {"models": ["opus-5.5@high", "deepseek-1214@max"], "tasks": ["t1", "t2"], "tasks_root": "/x/tasks",
+                            "attempts": 3, "cap_usd": 4.0}
 
-# A must-pass list widened after the results (the edit the hash exists to catch) is refused.
-d = json.loads(p.read_text()); d["decision"]["must_pass"] = []; p.write_text(json.dumps(d))
+# 1. A plan widened after the results (another model, a dropped task) is refused.
+d = json.loads(p.read_text()); d["plan"]["tasks"] = ["t1"]; p.write_text(json.dumps(d))
 try:
-    decision.read(p); raise AssertionError("an edited decision file was accepted")
+    decision.read(p); raise AssertionError("an edited plan was accepted")
 except SystemExit as e:
     assert "edited after it was sealed" in str(e)
 
-# Bad inputs are refused when writing.
-for kw, msg in ((dict(challengers=[]), "at least one"), (dict(challengers=["opus-high"]), "cannot also"),
-                (dict(must_pass=["t9"]), "not in the task set"), (dict(bar=120), "percent")):
-    args = {"incumbent": "opus-high", "challengers": ["x"], "tasks": ["t1"], **kw}
+# 2. Bad inputs are refused when writing.
+for kw, msg in ((dict(models=[]), "at least one model"), (dict(models=["a", "a"]), "listed twice"),
+                (dict(tasks=[]), "at least one task"), (dict(cap_usd=0), "above $0"), (dict(attempts=0), "at least 1")):
+    args = {"models": ["a", "b"], "tasks": ["t1"], **kw}
     try:
         decision.write(p, **args); raise AssertionError(f"{kw} was accepted")
     except ValueError as e:
         assert msg in str(e), (kw, e)
-print("decision tests: 3 checks passed")
+
+# 3. An old decision file (incumbent and challengers) is not a plan.
+old = Path(tempfile.mkdtemp()) / "model-fit.decision.json"
+old.write_text(json.dumps({"decision": {"incumbent": "a", "challengers": ["b"]}, "sealed": {}}))
+try:
+    decision.read(old); raise AssertionError("an old decision file was read as a plan")
+except SystemExit as e:
+    assert "not a model-fit plan file" in str(e)
+print("plan tests: 3 checks passed")

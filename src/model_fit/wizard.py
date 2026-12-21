@@ -57,7 +57,7 @@ def parse_commits(v):
 
 
 def requirements():
-    say("Step 1 of 8: requirements")
+    say("Step 1 of 7: requirements")
     if not shutil.which("harbor"):
         say("Harbor is not installed; installing harbor==0.28.0 with uv ...")
         subprocess.run(["uv", "tool", "install", "harbor==0.28.0"], check=True)
@@ -68,7 +68,7 @@ def requirements():
 
 
 def key_step():
-    say("\nStep 2 of 8: OpenRouter key")
+    say("\nStep 2 of 7: OpenRouter key")
     if keys.get_key()[0]:
         say("A key is stored (it is never shown).")
         return
@@ -76,7 +76,7 @@ def key_step():
 
 
 def models_step(a: Answers) -> list[str]:
-    say("\nStep 3 of 8: models and efforts. Curated (checked efforts only); also claude-code.<model>@<effort>, "
+    say("\nStep 3 of 7: models and efforts. Curated (checked efforts only); also claude-code.<model>@<effort>, "
         "codex.<model>@<effort>, or or.<openrouter id or URL>@default")
     for r in registry.table()["openrouter"]:
         say(f"  {r['key']:20} {r['label']:24} {r['tier']:6} efforts: {', '.join(r['efforts']) or '(not checked yet)'}")
@@ -89,16 +89,8 @@ def models_step(a: Answers) -> list[str]:
     return arms
 
 
-def incumbent_step(a: Answers, arms):
-    say("\nStep 4 of 8: the setting you use now (the incumbent)")
-    inc = a.ask("incumbent", f"Which of {', '.join(arms)} is the incumbent?", default=arms[0])
-    if inc not in arms:
-        raise SystemExit(f"{inc!r} is not one of the arms")
-    return inc, [x for x in arms if x != inc]
-
-
 def tasks_step(a: Answers):
-    say("\nStep 5 of 8: tasks (the demo pack, or your own repo's recent commits)")
+    say("\nStep 4 of 7: tasks (the demo pack, or your own repo's recent commits)")
     src = a.ask("tasks", "Type demo for the demo pack, or the path to your repository's folder", default="demo")
     if isinstance(src, str) and src.strip().lower() == "demo":
         root = paths.packs_dir() / "demo"
@@ -157,29 +149,23 @@ def tasks_step(a: Answers):
     return root, ready
 
 
-def run_wizard(answers_path: str | None = None, out: str = "model-fit.decision.json"):
+def run_wizard(answers_path: str | None = None, out: str = "model-fit.plan.json"):
     a = Answers(answers_path)
     requirements()
     key_step()
     arms = models_step(a)
-    inc, challengers = incumbent_step(a, arms)
     root, tasks = tasks_step(a)
-    say("\nStep 6 of 8: the decision (sealed before any spend)")
-    must = a.ask("must_pass", f"Tasks that must keep passing (comma-separated, or none) from {', '.join(tasks)}", default=[])
-    must = split_list(must)
-    bar = a.ask("bar", "The solve rate (percent) a switch must reach, or none", default=None)
-    gain = float(a.ask("gain", "Points of solve rate that would justify a switch", default=10))
+    say("\nStep 5 of 7: the plan (sealed before any spend)")
     cap = float(a.ask("cap", "Hard dollar cap for the run", default=5))
-    attempts = int(a.ask("attempts", "Attempts per task (3 gives a pass-every-time line)", default=3))
-    flow.init(Path(out), inc, challengers, root, tasks, must_pass=must, bar=None if bar is None or str(bar).strip().lower() in ("", "none") else float(bar),
-              min_gain=gain, cap_usd=cap, attempts=attempts)
+    attempts = int(a.ask("attempts", "Attempts per task", default=3))
+    flow.init(Path(out), arms, root, tasks, cap_usd=cap, attempts=attempts)
     say(f"  sealed: {out}")
-    say("\nStep 7 of 8: price (one smoke episode per paid arm, then a projection against the cap)")
+    say("\nStep 6 of 7: price (one smoke episode per paid model, then a projection against the cap)")
     pr = flow.price(Path(out), log=say)
-    say("\nStep 8 of 8: confirm and run")
+    say("\nStep 7 of 7: confirm and run")
     if str(a.ask("confirm", f"Run it? Projected ${pr['projection']['total']:.2f}, cap ${cap:.2f} (yes / no)", default="no")).lower() not in ("y", "yes"):
-        say("Not run. The decision file and price are saved; `model-fit run --decision` runs it later.")
+        say("Not run. The plan and price are saved; `model-fit run --plan` runs it later.")
         return None
     r = flow.run(Path(out), log=say)
-    say(f"\nOptional: review the tasks on a local page (deciding tasks first): model-fit review {r['run']} --open")
+    say(f"\nOptional: review the tasks on a local page (tasks where the models disagreed first): model-fit review {r['run']} --open")
     return r

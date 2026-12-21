@@ -279,6 +279,8 @@ def classify(trial, tasks_root=None, host=None):
             flag("sandbox_denials", host["denials"])  # file reads or writes outside the workspace were refused
         if host.get("blocked_hosts"):
             flag("network_blocked", host["blocked_hosts"][:10])  # review: which outside hosts a command tried
+        if host.get("network_commands"):
+            flag("network_commands", host["network_commands"])  # review: commands that reached for the network
         if host.get("result_error"):
             flag("cli_error", host["result_error"])
     row["cost_computed"] = round(sum(c["computed"] or 0 for c in calls), 9) if host is None else None
@@ -301,6 +303,7 @@ def classify(trial, tasks_root=None, host=None):
                     "completion_tokens": u.get("output_tokens") or 0,
                     "reasoning_tokens": ((u.get("output_tokens_details") or {}).get("thinking_tokens")
                                          or u.get("reasoning_output_tokens") or 0),
+                    "host_cost_usd": host.get("cost_usd"),
                     "host": {k: v for k, v in host.items() if k not in ("usage",)}, "host_usage": u})
     hit = [c for c in calls if c["cached_tokens"] > 0]
     miss = [c for c in calls if c["cached_tokens"] == 0]

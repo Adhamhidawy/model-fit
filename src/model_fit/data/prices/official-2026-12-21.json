@@ -1,0 +1,32 @@
+{
+  "checked": "2026-12-21",
+  "unit": "USD per 1M tokens, standard tier, the vendor's published API list price",
+  "sources": {
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "openai": "https://developers.openai.com/api/docs/pricing",
+    "google": "https://aistudio.google.com/docs/pricing"
+  },
+  "notes": {
+    "anthropic": "Thinking is billed as output. Haiku 5.5 has a higher tier for prompts over 100,000 tokens (input, cache reads, and cache writes count toward it); Opus and Sonnet 5.5 have no long-context surcharge.",
+    "openai": "Reasoning tokens are billed as output. Above 272,000 input tokens in one request, the Long rates apply to all of that request's tokens.",
+    "google": "Every token, thinking included, is billed. No separate cache-write price is published for Gemini 4 models."
+  },
+  "models": {
+    "claude-opus-5-5": {"vendor": "anthropic", "input": 4.0, "cache_write_5m": 5.0, "cache_write_1h": 8.0, "cache_read": 0.20, "output": 20.0},
+    "claude-sonnet-5-5": {"vendor": "anthropic", "input": 2.0, "cache_write_5m": 2.50, "cache_write_1h": 4.0, "cache_read": 0.10, "output": 10.0},
+    "claude-haiku-5-5": {"vendor": "anthropic", "input": 0.10, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01, "output": 0.50,
+                         "long": {"over_prompt_tokens": 100000, "input": 0.50, "cache_write_5m": 0.625, "cache_write_1h": 1.0, "cache_read": 0.05, "output": 2.50}},
+    "gpt-6-luna": {"vendor": "openai", "input": 0.10, "cache_read": 0.01, "output": 0.50,
+                   "long": {"over_prompt_tokens": 272000, "input": 0.20, "cache_read": 0.02, "output": 0.75}},
+    "gpt-6.1-terra": {"vendor": "openai", "input": 1.0, "cache_read": 0.05, "output": 5.0,
+                      "long": {"over_prompt_tokens": 272000, "input": 2.0, "cache_read": 0.10, "output": 7.50}},
+    "gpt-6.2-sol": {"vendor": "openai", "input": 2.0, "cache_read": 0.10, "output": 10.0,
+                    "long": {"over_prompt_tokens": 272000, "input": 4.0, "cache_read": 0.20, "output": 15.0}},
+    "gpt-6.3-astra": {"vendor": "openai", "input": 8.0, "cache_read": 0.40, "output": 40.0,
+                      "long": {"over_prompt_tokens": 272000, "input": 16.0, "cache_read": 0.80, "output": 60.0}},
+    "gemini-4-neon": {"vendor": "google", "input": 3.0, "cache_read": 0.15, "output": 15.0},
+    "gemini-4-carbon": {"vendor": "google", "input": 4.0, "cache_read": 0.20, "output": 20.0},
+    "gemini-helium": {"vendor": "google", "input": 1.50, "cache_read": 0.075, "output": 7.50},
+    "gemini-4-hydrogen": {"vendor": "google", "input": 1.50, "cache_read": 0.075, "output": 7.50}
+  }
+}

@@ -106,4 +106,39 @@ assert hostrun.install_command(pw, version_of=lambda n: "11.9.0")[0] == ["pnpm",
 (pw / "pnpm-lock.yaml").unlink()
 (pw / "package-lock.json").write_text("{}")
 assert hostrun.install_command(pw)[0] == ["npm", "ci", "--no-audit", "--no-fund"]
-print("hostrun tests: 9 checks passed")
+# 10. OpenCode transcript (event shapes from a real run, 2026-12-21): tokens and cost summed over step_finish; tool
+#     calls listed; a refused call counted. Hand sums: input 100+50, cache read 10+20, write 0+5, output 7+3, cost 0.002+0.001.
+oc = [json.dumps(x) for x in (
+    {"type": "tool_use", "part": {"tool": "shell", "state": {"status": "completed", "input": {"command": "npm test"}}}},
+    {"type": "step_finish", "part": {"cost": 0.002, "tokens": {"input": 100, "output": 7, "reasoning": 2, "cache": {"read": 10, "write": 0}}}},
+    {"type": "tool_use", "part": {"tool": "shell", "state": {"status": "error", "input": {"command": "cat /Users/x/.ssh/id"}, "error": "Permission denied: shell"}}},
+    {"type": "step_finish", "part": {"cost": 0.001, "tokens": {"input": 50, "output": 3, "reasoning": 0, "cache": {"read": 20, "write": 5}}}})]
+m = hostrun.parse_opencode(oc)
+assert m["usage"] == {"input_tokens": 150, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 5, "output_tokens": 10,
+                      "reasoning_output_tokens": 2}, m["usage"]
+assert (m["cost_usd"], m["turns"], m["denials"], m["commands"]) == (0.003, 2, 1, ["npm test", "cat /Users/x/.ssh/id"]), m
+# 11. Antigravity transcript (real event shapes): a step counted once (ACTIVE then DONE), a refused step counted, the
+#     result's usage kept with cached and reasoning aliases for the token columns.
+ag = [json.dumps(x) for x in (
+    {"event": "init", "init": {"model": "gemini-4-hydrogen-medium", "tools": ["run_command", "search_web"]}},
+    {"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "npm test"}}}},
+    {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "npm test"}}}},
+    {"event": "step_update", "step_update": {"step_type": "tool", "state": "ERROR", "tool_name": "read_file", "tool_info": {"parameters": {"Path": "/Users/x/a"}, "error": {"message": "permission check failed for read_file"}}}},
+    {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "search_web", "tool_info": {"parameters": {"query": "fix"}}}},
+    {"event": "result", "result": {"status": "SUCCESS", "num_turns": 1, "usage": {"input_tokens": 17856, "output_tokens": 336, "thinking_tokens": 143, "cache_read_tokens": 15044}}})]
+m = hostrun.parse_agy(ag)
+assert m["commands"] == ["npm test", "/Users/x/a", '{"query": "fix"}'] and m["tools_used"] == ["run_command", "read_file", "search_web"], m
+assert (m["denials"], m["usage"]["cache_read_input_tokens"], m["usage"]["reasoning_output_tokens"]) == (1, 15044, 143), m
+assert sorted({x for x in m["tools_used"] if hostrun.RISKY_TOOL.search(x)}) == ["search_web"]  # web search is flagged
+# 12. Isolation settings: OpenCode denies outside folders, web, MCP, subagents, and shell commands naming home folders,
+#     URLs, or download tools, then allows commands naming this workspace (last match wins); Antigravity allows its
+#     sandboxed shell and denies URL and MCP access; network-reaching commands are recognized.
+cfg = hostrun.opencode_config(WS)
+acts = {(p["action"], p["resource"], p["effect"]) for p in cfg["permissions"]}
+for a in ("external_directory", "webfetch", "websearch", "subagent"):
+    assert (a, "*", "deny") in acts, a
+assert ("shell", "*curl*", "deny") in acts and cfg["permissions"][-1] == {"action": "shell", "resource": f"*{WS}*", "effect": "allow"}
+assert hostrun.AGY_SETTINGS["permissions"] == {"allow": ["command(*)"], "deny": ["read_url(*)", "execute_url(*)", "mcp(*)"]}
+assert hostrun.AGY_SETTINGS["allowNonWorkspaceAccess"] is False
+assert [bool(hostrun.NETWORK_CMD.search(c)) for c in ("curl -s https://x.io", "npm install left-pad", "npm test", "git status")] == [True, True, False, False]
+print("hostrun tests: 12 checks passed")

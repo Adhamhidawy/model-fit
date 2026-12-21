@@ -1,12 +1,12 @@
-"""Optional review: one self-contained page per run, and the receipt line that says what was not reviewed.
+"""Optional review: one self-contained page per run, and the results line that says what was not reviewed.
 
 The rules (plan-short.md, Part 2, "Person steps are required only while we build"):
   1. The automatic checks (gate) always run on every task; a person's review is optional.
-  2. The page lists first the tasks that decided the result (one setting passed every attempt, another did not):
-     a broken test there can make a fake winner. Then tasks nobody solved, then tasks with review flags (test edits,
+  2. The page lists first the tasks where the models disagreed (one passed every attempt, another did not): a
+     broken test there can make a fake gap. Then tasks nobody solved, then tasks with review flags (test edits,
      commands naming hidden paths or git history, reads outside the workspace), then the rest.
-  3. The receipt states what was not reviewed, and the verdict still prints. A task marked broken is never dropped
-     automatically: the receipt names it and says how to drop it (a new decision file, because the old one is sealed).
+  3. The results state what was not reviewed. A task marked broken is never dropped automatically: the results name
+     it and say how to drop it (a new plan, because the old one is sealed).
   4. Reviews are stored by the task's content (instruction, tests, reference fix, starting repo) in
      MODEL_FIT_HOME/reviews.jsonl, append-only. A rerun on the same tasks needs no new review; an edited task is
      unreviewed again. Tasks shipped in a model-fit pack count as approved with the pack.
@@ -25,8 +25,8 @@ from . import paths
 MAX_OUT = 4000
 SKIP_PARTS = {".git", "node_modules", "dist", "coverage", "__pycache__", ".model-fit-host"}
 REVIEW_FLAGS = ("tests_edited", "suspicious_commands", "outside_paths", "config_changed", "sandbox_denials",
-                "extra_tools", "network_blocked")
-GROUPS = ("decided the result", "nobody solved it", "review flags", "the rest")
+                "extra_tools", "network_blocked", "network_commands")
+GROUPS = ("the models disagreed", "nobody solved it", "review flags", "the rest")
 
 
 def clip(s, n=MAX_OUT):
@@ -63,11 +63,9 @@ def task_hash(task: Path) -> str:
 
 
 def is_pack_task(task: Path) -> bool:
-    try:
-        Path(task).resolve().relative_to(paths.packs_dir().resolve())
-        return True
-    except ValueError:
-        return False
+    """A task shipped inside a model-fit package (any install location: a reinstall moves the package folder)."""
+    parts = Path(task).resolve().parts
+    return any(parts[i:i + 3] == ("model_fit", "data", "packs") for i in range(len(parts) - 2))
 
 
 def store() -> Path:
@@ -85,41 +83,32 @@ def load_reviews() -> dict:
     return out
 
 
-def deciding(receipt: dict) -> list:
-    """Tasks where one setting passed every attempt and another did not, in any comparison."""
-    return sorted({t for c in receipt["comparisons"].values() for t, v in c["cells"].items() if v in ("fixed", "regression")})
-
-
-def order(receipt: dict, rows: list) -> list:
-    """[(task, group, reason)] in review order: decided the result, nobody solved it, review flags, the rest."""
-    tasks = receipt["decision"]["tasks"]
-    dec = set(deciding(receipt))
+def order(res: dict, rows: list) -> list:
+    """[(task, group, reason)] in review order: the models disagreed, nobody solved it, review flags, the rest."""
+    dis = set(res["disagreed"])
     out = []
-    for t in tasks:
+    for t in res["tasks"]:
         mine = [r for r in rows if r.get("task") == t]
         scored = [r for r in mine if r.get("scored", True)]
         flags = sorted({k for r in mine for f in r.get("flags", []) for k in f if k in REVIEW_FLAGS}
                        | ({"tests_edited"} if any(r.get("tests_edited") for r in mine) else set()))
-        if t in dec:
-            how = {ch: c["cells"][t] for ch, c in receipt["comparisons"].items() if c["cells"].get(t) in ("fixed", "regression")}
-            out.append((t, 0, "It decided the result: " + "; ".join(
-                f"{ch} {'passed' if v == 'fixed' else 'failed'} where {receipt['decision']['incumbent']} "
-                f"{'failed' if v == 'fixed' else 'passed'}" for ch, v in how.items()) + "."))
+        if t in dis:
+            out.append((t, 0, "The models disagreed: " + "; ".join(
+                f"{m} solved {c['solved']} of {c['attempts']}" for m, c in res["grid"][t].items() if c) + "."))
         elif scored and not any(r.get("solved") for r in scored):
             out.append((t, 1, "Nobody solved it: check that the task can be solved from its instruction."))
         elif flags:
             out.append((t, 2, "Review flags: " + ", ".join(flags) + "."))
         else:
-            out.append((t, 3, "Nothing to look at first: it did not decide the result, a setting solved it, and it has no review flags."))
+            out.append((t, 3, "Nothing to look at first: the models agreed, a model solved it, and it has no review flags."))
     return sorted(out, key=lambda x: (x[1], x[0]))
 
 
-def status(receipt: dict) -> dict:
-    root = Path(receipt["decision"]["tasks_root"])
-    tasks = receipt["decision"]["tasks"]
+def status(res: dict) -> dict:
+    root = Path(res["tasks_root"])
     reviews = load_reviews()
     pack, reviewed, broken = [], [], []
-    for t in tasks:
+    for t in res["tasks"]:
         if is_pack_task(root / t):
             pack.append(t)
             continue
@@ -128,25 +117,24 @@ def status(receipt: dict) -> dict:
             reviewed.append(t)
             if r["label"] == "broken":
                 broken.append(t)
-    dec = deciding(receipt)
     ok = set(pack) | set(reviewed)
-    return {"tasks": tasks, "pack": pack, "reviewed": reviewed, "broken": broken, "deciding": dec,
-            "deciding_unreviewed": [t for t in dec if t not in ok]}
+    return {"tasks": res["tasks"], "pack": pack, "reviewed": reviewed, "broken": broken, "disagreed": res["disagreed"],
+            "disagreed_unreviewed": [t for t in res["disagreed"] if t not in ok]}
 
 
-def receipt_lines(receipt: dict) -> list:
-    """What was not reviewed, under the verdict (rule 3). The verdict itself never changes."""
-    s = status(receipt)
+def lines(res: dict) -> list:
+    """What was not reviewed, under the results (rule 3). The numbers themselves never change."""
+    s = status(res)
     n, k = len(s["tasks"]), len(s["pack"]) + len(s["reviewed"])
     if s["pack"] and len(s["pack"]) == n:
-        return [f"Review: the {n} tasks come from a model-fit pack, approved with the pack."]
+        return [f"Review: the {n} task{'s' * (n != 1)} {'come' if n != 1 else 'comes'} from a model-fit pack, approved with the pack."]
     line = f"Review: {k} of {n} tasks reviewed"
     if s["pack"]:
         line += f" ({len(s['pack'])} approved with the pack)"
-    d, du = len(s["deciding"]), s["deciding_unreviewed"]
-    noun = "task that decided the result" if d == 1 else "tasks that decided the result"
+    d, du = len(s["disagreed"]), s["disagreed_unreviewed"]
+    noun = "task where the models disagreed" if d == 1 else "tasks where the models disagreed"
     if not d:
-        line += "; no task decided the result."
+        line += "; the models agreed on every task."
     elif not du:
         line += f"; the {d} {noun} {'was' if d == 1 else 'were'} reviewed."
     elif len(du) == d:
@@ -155,11 +143,11 @@ def receipt_lines(receipt: dict) -> list:
         line += f"; {len(du)} of the {d} {noun} {'was' if len(du) == 1 else 'were'} not: {', '.join(du)}."
     out = [line]
     if du:
-        out.append(f"  Review them with: model-fit review {receipt.get('run', '<run>')}")
+        out.append(f"  Review them with: model-fit review {res.get('run', '<run>')}")
     if s["broken"]:
-        out.append(f"You marked broken: {', '.join(s['broken'])}. The verdict above still counts "
-                   f"{'it' if len(s['broken']) == 1 else 'them'}; to drop {'it' if len(s['broken']) == 1 else 'them'}, "
-                   "make a new decision file without it and run again.")
+        it = "it" if len(s["broken"]) == 1 else "them"
+        out.append(f"You marked broken: {', '.join(s['broken'])}. The numbers above still count {it}; to drop {it}, "
+                   "write a new plan without it and run again.")
     return out
 
 
@@ -226,26 +214,24 @@ def _attempt(row: dict, run_dir: Path, task: Path) -> dict:
 
 
 def page_data(run_dir: Path) -> dict:
-    from . import report
-    receipt = json.loads((run_dir / "receipt.json").read_text())
+    from . import report, results
+    res = results.build(run_dir)
     rows = report.load(run_dir / "results.jsonl") + report.load(run_dir / "errors.jsonl")
-    root = Path(receipt["decision"]["tasks_root"])
+    root = Path(res["tasks_root"])
     items = []
-    for t, g, why in order(receipt, rows):
+    for t, g, why in order(res, rows):
         it = _task_item(root / t, g, why)
         it["attempts"] = [_attempt(r, run_dir, root / t) for r in sorted(
             (r for r in rows if r.get("task") == t), key=lambda r: (str(r.get("arm")), r.get("attempt") or 0))]
         items.append(it)
     ih = hashlib.sha256(json.dumps([(i["id"], i["task_hash"]) for i in items]).encode()).hexdigest()[:16]
-    return {"batch": run_dir.name, "items_hash": ih, "items": items,
-            "verdicts": {ch: c["sentence"] for ch, c in receipt["comparisons"].items()},
-            "incumbent": receipt["decision"]["incumbent"]}
+    return {"batch": run_dir.name, "items_hash": ih, "items": items, "models": res["models"]}
 
 
 def build_page(run_dir: Path, out: Path | None = None) -> Path:
     run_dir = Path(run_dir)
-    if not (run_dir / "receipt.json").exists():
-        raise SystemExit(f"{run_dir.name} has no receipt (it was not run from a decision file)")
+    if not (run_dir / "manifest.json").exists():
+        raise SystemExit(f"no run at {run_dir}")
     data = page_data(run_dir)
     out = Path(out) if out else run_dir / "review.html"
     blob = json.dumps(data).replace("</", "<\\/")  # nothing in the data can close the script tag
@@ -258,16 +244,17 @@ def import_labels(run_dir: Path, labels_path: Path) -> dict:
     built is refused (the person judged a different task)."""
     run_dir = Path(run_dir)
     exp = json.loads(Path(labels_path).read_text())
-    receipt = json.loads((run_dir / "receipt.json").read_text())
+    from . import results
+    res = results.build(run_dir)
     if exp.get("batch") != run_dir.name:
         raise SystemExit(f"these labels are from run {exp.get('batch')!r}, not {run_dir.name!r}")
-    root = Path(receipt["decision"]["tasks_root"])
+    root = Path(res["tasks_root"])
     kept, refused = [], []
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     rows = []
     for L in exp.get("labels", []):
         t = L["item_id"].split(":", 1)[1]
-        if L.get("label") not in ("fair", "broken") or t not in receipt["decision"]["tasks"]:
+        if L.get("label") not in ("fair", "broken") or t not in res["tasks"]:
             refused.append((t, "not a task of this run, or not labeled fair or broken"))
             continue
         cur = task_hash(root / t)

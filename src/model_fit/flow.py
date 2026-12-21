@@ -1,12 +1,12 @@
-"""The decision-driven path: init (a sealed decision file), price (smoke and projection against the cap), and a run
-that ends in the receipt. Used by the CLI's init, price, and run --decision commands and by the setup wizard."""
+"""The plan-driven path: init (a sealed run plan), price (smoke and projection against the cap), and a run that ends
+in the results. Used by the CLI's init, price, and run --plan commands and by the chat."""
 import hashlib
 import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import decision, paths, plan, receipt, registry, report, runner
+from . import decision, paths, plan, registry, report, results, runner
 from .classify import MINI_VERSION
 
 
@@ -24,16 +24,14 @@ def task_ok(task: Path) -> str | None:
     return None
 
 
-def init(out: Path, incumbent: str, challengers: list[str], tasks_root: Path, tasks: list[str], must_pass=None, bar=None,
-         min_gain=0, cap_usd=5.0, attempts=3) -> dict:
-    for arm in [incumbent, *challengers]:
+def init(out: Path, models: list[str], tasks_root: Path, tasks: list[str], cap_usd=5.0, attempts=3) -> dict:
+    for arm in models:
         registry.resolve(arm)  # refusals: unlisted effort, aliases, unknown models
     tasks_root = Path(tasks_root).resolve()
     bad = {t: why for t in tasks for why in [task_ok(tasks_root / t)] if why}
     if bad:
         raise SystemExit("not usable yet: " + "; ".join(f"{t}: {w}" for t, w in bad.items()))
-    return decision.write(out, incumbent, challengers, tasks, must_pass=must_pass, bar=bar, min_gain=min_gain,
-                          cap_usd=cap_usd, tasks_root=str(tasks_root), attempts=attempts)
+    return decision.write(out, models, tasks, cap_usd=cap_usd, tasks_root=str(tasks_root), attempts=attempts)
 
 
 def _decision_hash(path: Path) -> str:
@@ -42,7 +40,7 @@ def _decision_hash(path: Path) -> str:
 
 def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict:
     d = decision.read(decision_path)
-    arms = [d["incumbent"], *d["challengers"]]
+    arms = list(d["models"])
     paid = [a for a in arms if registry.resolve(a)["kind"] == "openrouter"]
     task = smoke_task or d["tasks"][0]
     costs = {a: None for a in arms if a not in paid}
@@ -109,47 +107,28 @@ def pins_for(arms, manifest) -> dict:
     return out
 
 
-def run(decision_path: Path, run_id: str | None = None, concurrency: int = 2, log=print) -> dict:
-    d = decision.read(decision_path)
-    pr_path = Path(decision_path).with_suffix(".price.json")
+def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=print) -> dict:
+    d = decision.read(plan_path)
+    pr_path = Path(plan_path).with_suffix(".price.json")
     if not pr_path.exists():
         raise SystemExit("price the run first (model-fit price): the projection must be inside the cap")
     pr = json.loads(pr_path.read_text())
-    if pr["decision_sha256"] != _decision_hash(decision_path):
-        raise SystemExit("the price was made for a different decision file: price again")
-    arms = [d["incumbent"], *d["challengers"]]
+    if pr["decision_sha256"] != _decision_hash(plan_path):
+        raise SystemExit("the price was made for a different plan file: price again")
+    arms = list(d["models"])
     run_id = run_id or datetime.now(timezone.utc).strftime("run-%Y%m%d-%H%M%S")
     out = paths.runs_dir() / run_id
-    final = runner.main(["run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(d["tasks"]),
-                         "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(d["cap_usd"]),
-                         "--high-end", ",".join(f"{a}={pr['high_end'].get(a, 0.5)}" for a in arms),
-                         "--attempt-cost-limit", str(attempt_limit(pr["high_end"])), "--concurrency", str(concurrency)])
+    runner.main(["run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(d["tasks"]),
+                 "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(d["cap_usd"]),
+                 "--high-end", ",".join(f"{a}={pr['high_end'].get(a, 0.5)}" for a in arms),
+                 "--attempt-cost-limit", str(attempt_limit(pr["high_end"])), "--concurrency", str(concurrency)])
     manifest = json.loads((out / "manifest.json").read_text())
-    rows = report.load(out / "results.jsonl") + report.load(out / "errors.jsonl")
     task_hash = hashlib.sha256(json.dumps(manifest["tasks"], sort_keys=True).encode()).hexdigest()[:16]
-    r = receipt.build(rows, d, pins_for(arms, manifest), task_hash, datetime.now(timezone.utc).date().isoformat())
-    r["run"] = run_id
-    r["reconciled"] = final.get("reconciled_with_key_usage")
-    (out / "receipt.json").write_text(json.dumps(r, indent=2) + "\n")
+    r = results.build(out)
+    pins = pins_for(arms, manifest)
+    r.update({"plan": d, "plan_sha256": _decision_hash(plan_path), "pins": pins, "task_set_hash": task_hash,
+              "fingerprint": results.fingerprint(pins, task_hash)})
+    (out / "results.json").write_text(json.dumps(r, indent=2) + "\n")
     from . import review
-    log("\n".join([render(r), "", *review.receipt_lines(r)]))
+    log(results.render(r, review.lines(r)))
     return r
-
-
-def render(r: dict) -> str:
-    lines = [f"Receipt for run {r['run']} ({r['date']})", ""]
-    for a, s in r["arms"].items():
-        if not s["attempts"]:
-            lines.append(f"  {a:34} no scored attempts ({s['unscored']} failed to run; see errors.jsonl)")
-            continue
-        cost = f"${s['usd_per_success']:.4f} per success" if s["usd_per_success"] is not None else (
-            "unsolved" if s["spend_usd"] is not None else "cost unknown (subscription)")
-        lines.append(f"  {a:34} solved {s['solved']}/{s['attempts']} ({s['rate']:.1f}%)  {cost}"
-                     + (f"  [{s['unscored']} unscored]" if s["unscored"] else ""))
-    for ch, c in r["comparisons"].items():
-        lines += ["", f"{ch} vs {r['decision']['incumbent']}: {c['sentence']}"]
-        lines += [f"  - {why}" for why in c["reasons"]]
-        regress = [t for t, v in c["cells"].items() if v == "regression"]
-        if regress:
-            lines.append(f"  regressions: {', '.join(regress)}")
-    return "\n".join(lines)
