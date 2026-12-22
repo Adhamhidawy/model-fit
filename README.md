@@ -95,24 +95,10 @@ If you don't have uv yet:
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Get model-fit and install it:
+Then install the `model-fit` command straight from GitHub. You don't need to clone anything:
 
 ```bash
-git clone https://github.com/Adhamhidawy/model-fit.git
-```
-
-```bash
-cd model-fit
-```
-
-```bash
-uv tool install .
-```
-
-Add it to every AI tool you have installed. This writes the model-fit skill and three commands into each one:
-
-```bash
-model-fit install
+uv tool install git+https://github.com/Adhamhidawy/model-fit.git
 ```
 
 Then check your setup:
@@ -129,15 +115,66 @@ An OpenRouter key is optional. Your own tools' models work without one. To also 
 model-fit auth
 ```
 
+## Add the plugin to your AI tools
+
+The quickest way is one command. It finds Claude Code, Codex, OpenCode, and Antigravity on your Mac and adds model-fit to each one:
+
+```bash
+model-fit install
+```
+
+For just one tool, name it (`claude-code`, `codex`, `opencode`, or `agy`):
+
+```bash
+model-fit install --tool codex
+```
+
+### Or add it from the tool itself
+
+Three of the tools can add the plugin straight from GitHub with their own commands. Use this or `model-fit install`, so the plugin doesn't show up twice.
+
+**Claude Code**
+
+```bash
+claude plugin marketplace add Adhamhidawy/model-fit
+```
+
+```bash
+claude plugin install model-fit@model-fit
+```
+
+**Codex**
+
+```bash
+codex plugin marketplace add Adhamhidawy/model-fit
+```
+
+```bash
+codex plugin add model-fit@model-fit
+```
+
+**Antigravity**
+
+```bash
+agy plugin install https://github.com/Adhamhidawy/model-fit/tree/main/plugin
+```
+
+**OpenCode** only accepts JavaScript packages as plugins, so use `model-fit install --tool opencode`.
+
+The plugin runs the `model-fit` command for you. If you add the plugin first and the command is missing, your tool shows you the install line and asks before running it.
+
 ## Use it in your AI tool
 
-Open Claude Code, Codex, OpenCode, or Antigravity, in the terminal or the desktop app, and start a new session. Then type:
+Start a new session in your tool, in the terminal or the desktop app, and type:
 
-```
-/model-fit-setup
-```
+| Tool | Start with |
+|---|---|
+| Claude Code | `/model-fit-setup` (`/model-fit:model-fit-setup` if you added the plugin from GitHub) |
+| Codex | `$model-fit-setup` |
+| OpenCode | `/model-fit-setup` |
+| Antigravity | `/model-fit-setup` |
 
-It explains what model-fit does, checks your setup, and lists every model you can compare. From there, `/model-fit-compare` walks you through a comparison, and `/model-fit-results` shows a run's results again. You can also just ask your tool to use model-fit.
+It explains what model-fit does, checks your setup, and lists every model you can compare. From there, `model-fit-compare` walks you through a comparison, and `model-fit-results` shows a run's results again. You can also ask in your own words: "use model-fit to compare two models on my repo".
 
 You pick the models, the tasks, the number of attempts, and the spending cap. The tool asks before pricing and before running.
 
@@ -186,7 +223,7 @@ uv tool uninstall model-fit
 rm -rf ~/.model-fit
 ```
 
-The first removes the skill and commands from your tools, the second removes the command, and the third removes tasks, runs, and saved results. To remove your OpenRouter key from the keychain, run `model-fit auth --delete` before uninstalling.
+The first removes what `model-fit install` added to your tools, the second removes the command, and the third removes tasks, runs, and saved results. To remove your OpenRouter key from the keychain, run `model-fit auth --delete` before uninstalling. If you added the plugin from the tool itself, remove it there too, for example with `claude plugin uninstall model-fit@model-fit`.
 
 ## License
 
