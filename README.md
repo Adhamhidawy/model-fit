@@ -6,6 +6,25 @@ It turns real bug fixes from your project's history into tasks, has each model m
 
 It runs inside the AI tool you already use (Claude Code, Codex, OpenCode, or Antigravity, in the terminal or the desktop app), or in its own small chat.
 
+## Let your agent set it up
+
+Paste this into Claude Code, Codex, OpenCode, or Antigravity:
+
+```text
+Set up model-fit for me: https://github.com/Adhamhidawy/model-fit
+
+1. Run: uv tool install git+https://github.com/Adhamhidawy/model-fit.git
+   (If uv is missing, ask me before installing it: https://docs.astral.sh/uv/)
+2. Run: model-fit install
+   This adds the plugin to every AI tool on this Mac. If the command isn't found, use ~/.local/bin/model-fit.
+3. Run: model-fit doctor
+   Explain anything marked FAIL or WARN in plain words.
+
+Then tell me to start a new session and type /model-fit-setup ($model-fit-setup in Codex). Don't start a comparison yet.
+```
+
+Prefer to do it yourself? See [Install](#install).
+
 ## How it works
 
 1. **Pick your models.** Any mix of the models in your own tools (your Claude Code, Codex, OpenCode, or Antigravity login) and models on [OpenRouter](https://openrouter.ai).

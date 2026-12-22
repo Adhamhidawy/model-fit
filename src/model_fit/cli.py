@@ -203,7 +203,7 @@ def cmd_install(a):
         return 0
     for tool, written in res.items():
         print(f"{names[tool]}: installed the model-fit skill and {len(written) - 1} commands")
-    print("\nStart a new session in any of them (CLI or desktop app) and type /model-fit-setup, or just ask to use model-fit.")
+    print("\nStart a new session in any of them (CLI or desktop app) and type /model-fit-setup ($model-fit-setup in Codex), or just ask to use model-fit.")
     print("Tip: a small model at low effort is enough to drive model-fit; the models you compare are set separately.")
     if "claude-code" in res and install.claude_plugin():
         print("\nClaude Code also has the model-fit plugin from GitHub, so the skill shows twice there. Keep one: remove this\n"
