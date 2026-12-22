@@ -4,7 +4,7 @@ One source (the skill and commands shipped in the package) and each tool's own p
 apps read the same folders as their CLIs (Claude Code, Codex, OpenCode) or a shared one (Antigravity), so one install
 covers both. What was written is recorded in MODEL_FIT_HOME/installed.json, and `model-fit uninstall` removes exactly that.
 
-  Claude Code  ~/.claude/skills/model-fit/SKILL.md, ~/.claude/commands/model-fit-*.md (they pre-approve model-fit commands)
+  Claude Code  ~/.claude/skills/model-fit/SKILL.md, ~/.claude/commands/model-fit-*.md (they pre-approve model-fit's free, read-only commands)
   Codex        ~/.codex/skills/model-fit/SKILL.md, and each command as a skill ~/.codex/skills/model-fit-*/
   OpenCode     ~/.config/opencode/skills/model-fit/SKILL.md, ~/.config/opencode/commands/model-fit-*.md
   Antigravity  ~/.gemini/config/skills/model-fit/SKILL.md, and each command as a skill ~/.gemini/config/skills/model-fit-*/
@@ -18,6 +18,9 @@ from pathlib import Path
 from . import detect, paths
 
 NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
+
+
+PRE_APPROVED = ", ".join(f"Bash(model-fit {c}:*)" for c in ("doctor", "models", "mine", "results"))
 
 
 def _home() -> Path:
@@ -51,8 +54,8 @@ def files_for(tool: str) -> dict:
         if cmds is None:  # Codex and Antigravity: a command becomes a skill, with no $ARGUMENTS substitution
             body = body.replace("$ARGUMENTS", "whatever the person typed after the command")
             out[skills / name / "SKILL.md"] = f"---\nname: {name}\n{front}\n---\n{body}"
-        elif tool == "claude-code":  # pre-approve model-fit's own commands only; anything else still asks
-            out[cmds / f"{name}.md"] = f"---\n{front}\nallowed-tools: Bash(model-fit:*)\n---\n{body}"
+        elif tool == "claude-code":  # anything that spends, writes, or approves still asks the person
+            out[cmds / f"{name}.md"] = f"---\n{front}\nallowed-tools: {PRE_APPROVED}\n---\n{body}"
         else:
             out[cmds / f"{name}.md"] = text
     return out

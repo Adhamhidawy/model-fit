@@ -2,7 +2,7 @@
 
 ## OpenRouter models
 
-They're billed to your OpenRouter key. Before a run, `model-fit price` spends one short attempt per paid model on one task and estimates the whole run as that cost × tasks × attempts × 2. If the estimate is over your cap, the run won't start, and during a run model-fit won't start an attempt that could push spending past the cap.
+They're billed to your OpenRouter key. Before a run, `model-fit price` spends one short attempt per paid model on one task and estimates the whole run as that cost × tasks × attempts × 2. If the estimate is over your cap, the run won't start, and during a run model-fit won't start an attempt unless its full per-attempt limit still fits under the cap. An attempt stops once it reaches that limit, so the most a run can go over is the last model call of an attempt. If you interrupt a run, what it already spent still counts when you resume.
 
 In my runs, one DeepSeek V4.1 Flash 1214 attempt cost from $0.0066 (a demo task, solved quickly) to $0.148 (a hard task where it hit the 100-call limit). Drafting a task description with the same model costs under a cent. After each run, model-fit checks that its own sum matches the change in your key's usage.
 
@@ -17,7 +17,7 @@ After the run, model-fit shows an estimated cost: the tokens each tool reported,
 - Antigravity: new input, cache reads, and output (checked against its per-step usage).
 - OpenCode: OpenCode's own reported cost. That's a real charge on its pay-per-token models, your allowance on OpenCode Go, and "free" for its free models.
 
-A model with no published price gets no estimate, and the results say why.
+A model with no published price gets no estimate, and the results say why. If a tool is stopped at the time limit before it reports its tokens, the results say how many attempts the cost leaves out.
 
 ## The chat
 

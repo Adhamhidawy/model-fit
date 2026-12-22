@@ -45,7 +45,7 @@ def gate(task: Path, attempts: int = 3, concurrency: int = 3, log=print) -> dict
     ds = work / "wrong-ds"
     for w in wrong:
         v = ds / f"{task.name}__{w.stem}"
-        shutil.copytree(task, v, ignore=shutil.ignore_patterns("wrong-solutions"))
+        shutil.copytree(task, v, symlinks=True, ignore=shutil.ignore_patterns("wrong-solutions"))
         shutil.copy(w, v / "solution" / "solve.sh")
     problems = []
     sealed = seal.check(task)

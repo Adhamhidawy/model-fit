@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -38,6 +39,19 @@ CLAUDE_SETTINGS = {"sandbox": {"enabled": True, "failIfUnavailable": True, "allo
 # command whose network attempt is blocked (seen: `npm test` exit -1). The container has no registry access either.
 QUIET_TOOL_ENV = {"NPM_CONFIG_UPDATE_NOTIFIER": "false", "NO_UPDATE_NOTIFIER": "1", "NPM_CONFIG_FUND": "false",
                   "NPM_CONFIG_AUDIT": "false"}
+# The repository's install scripts and the agents run code model-fit does not control, so keys and tokens set in the
+# person's shell stay out of their environment. Installs keep the npm registry tokens a private package needs; Claude Code
+# keeps its own login token.
+SECRET_ENV = re.compile(r"(^|_)(API_?KEY|KEY|TOKEN|PAT|SECRETS?|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|PRIVATE)(_|$)|"
+                        r"^(DATABASE|REDIS|MONGO\w*|POSTGRES\w*)_UR[IL]$", re.I)
+REGISTRY_TOKENS = ("NPM_TOKEN", "NODE_AUTH_TOKEN")
+OWN_LOGIN = {"claude-code": ("CLAUDE_CODE_OAUTH_TOKEN",)}
+
+
+def without_secrets(keep=()) -> dict:
+    return {k: v for k, v in os.environ.items() if k in keep or not SECRET_ENV.search(k)}
+
+
 TOOLCHAIN = ["node", "npm", "npx", "pnpm", "yarn", "corepack", "git", "python3"]
 PRIVATE = ".model-fit-host"  # per-episode temp, npm cache and logs, inside the workspace and outside the patch
 IGNORE_IN_DIFF = ["node_modules/", "dist/", "coverage/", ".vite/", ".turbo/", PRIVATE + "/"]
@@ -96,6 +110,9 @@ def install_command(ws: Path, version_of=host_version):
     else:
         return None, {}
     env = {"npm_config_manage_package_manager_versions": "false", "npm_config_pm_on_fail": "ignore"}
+    if name == "yarn" and pinned and pinned[0] == "yarn" and not pinned[1].startswith("1."):
+        # Yarn 2 and later are not on npm under this name; corepack (from npm) fetches the pinned one.
+        return ["npx", "--yes", "corepack", f"yarn@{pinned[1]}", "install", "--immutable"], {"COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
     if pinned and pinned[0] == name and version_of(name) != pinned[1]:
         return ["npx", "--yes", f"{name}@{pinned[1]}", *args], env
     return [name, *args], env
@@ -118,13 +135,26 @@ def prepare_workspace(task_dir: Path, ws: Path) -> str:
     if r.returncode != 0:
         raise SystemExit(f"base commit failed: {r.stderr[-300:]}")
     base = _git(ws, "rev-parse", "HEAD").stdout.strip()
+    shutil.rmtree(git_copy(ws), ignore_errors=True)
+    shutil.copytree(ws / ".git", git_copy(ws), symlinks=True)
     cmd, extra = install_command(ws)
     if cmd:
         r = subprocess.run(cmd, cwd=ws, capture_output=True, text=True, timeout=1200,
-                           env={**os.environ, **QUIET_TOOL_ENV, **extra})
+                           env={**without_secrets(keep=REGISTRY_TOKENS), **QUIET_TOOL_ENV, **extra})
         if r.returncode != 0:
             raise RuntimeError(f"dependency install failed ({' '.join(cmd)}): {(r.stderr or r.stdout)[-600:]}")
     return base
+
+
+def git_copy(ws: Path) -> Path:
+    """model-fit's own copy of the workspace's git folder, next to the workspace. The agent can edit the one inside
+    (git settings can name commands to run), so the patch is made with this one."""
+    return ws.with_name(ws.name + ".git-copy")
+
+
+def remove_workspace(ws: Path):
+    shutil.rmtree(ws, ignore_errors=True)
+    shutil.rmtree(git_copy(ws), ignore_errors=True)
 
 
 def private_env(ws: Path) -> dict:
@@ -204,16 +234,16 @@ AGY_SETTINGS = {"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox":
                 "permissions": {"allow": ["command(*)"], "deny": ["read_url(*)", "execute_url(*)", "mcp(*)"]}}
 
 
-# OpenCode's shell has no OS sandbox. These rules refuse commands that name another user folder, a volume, a URL, or a
-# download tool, then allow commands that name this workspace (last match wins). They match the command text, so they
-# stop plain attempts, not a determined one; the outside-path and network flags still record what ran.
-SHELL_DENY = ("*/Users/*", "*/Volumes/*", "*~/*", "*$HOME*", "*${HOME}*", "*http://*", "*https://*", "*curl*", "*wget*")
+# OpenCode's shell has no OS sandbox. These rules refuse commands that name a user folder, a volume, a URL, or a download
+# tool. Its workspace is in the system's temporary folder, outside /Users, so no exception for the workspace is needed (an
+# exception let through any command that named the workspace, seen 2026-12-22). They match the command text, so they stop
+# plain attempts, not a determined one; the outside-path and network flags still record what ran.
+SHELL_DENY = ("*/Users/*", "*cd ~*", "*/Volumes/*", "*~/*", "*$HOME*", "*${HOME}*", "*http://*", "*https://*", "*curl*", "*wget*")
 
 
-def opencode_config(ws: Path) -> dict:
+def opencode_config() -> dict:
     cfg = json.loads(json.dumps(OPENCODE_CONFIG))
     cfg["permissions"] += [{"action": "shell", "resource": r, "effect": "deny"} for r in SHELL_DENY]
-    cfg["permissions"] += [{"action": "shell", "resource": f"*{ws}*", "effect": "allow"}]
     return cfg
 
 
@@ -226,7 +256,7 @@ def opencode_command(spec, prompt, ws: Path):
     return (["opencode", "run", "--standalone", "--archived", "--title", f"model-fit {ws.name}", "--model", model,
              "--format", "json", prompt],
             {**penv, "OPENCODE_CONFIG_DIR": str(cfg), "OPENCODE_DISABLE_CLAUDE_CODE": "1",
-             "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config(ws))})
+             "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG_CONTENT": json.dumps(opencode_config())})
 
 
 def agy_command(spec, prompt, ws: Path):
@@ -270,7 +300,9 @@ def parse_claude(lines):
                     out["blocked_hosts"] += re.findall(r"deny network-outbound ([\w.-]+)", s)
         elif e.get("type") == "result":
             out.update(turns=e.get("num_turns"), usage=e.get("usage"), cli_cost_estimate_usd=e.get("total_cost_usd"),
-                       result_error=e.get("subtype") if e.get("is_error") else None)
+                       failed=bool(e.get("is_error")),
+                       # An API error comes back with subtype "success" and its message in "result".
+                       result_error=f"{e.get('subtype')}: {str(e.get('result') or '')[:300]}" if e.get("is_error") else None)
     return out
 
 
@@ -285,10 +317,12 @@ def parse_codex(lines):
         t, it = e.get("type"), e.get("item") or {}
         if t == "turn.completed":
             out["turns"] += 1
+            out["failed"] = False
             for k in out["usage"]:
                 out["usage"][k] += (e.get("usage") or {}).get(k) or 0
-        elif t == "turn.failed" or t == "error":
+        elif t == "turn.failed" or t == "error":  # an "error" can be a reconnect; only a failed turn ends the attempt
             out["result_error"] = json.dumps(e)[:400]
+            out["failed"] = out.get("failed") or t == "turn.failed"
         elif t == "item.completed":
             if it.get("type") == "command_execution":
                 out["commands"].append(it.get("command") or "")
@@ -309,7 +343,7 @@ def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> 
                    "opencode": (opencode_command, ("OPENCODE_API_KEY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR")),
                    "agy": (agy_command, ("GEMINI_API_KEY", "GOOGLE_API_KEY"))}[h]
     cmd, extra = build(spec, prompt, ws)
-    env = {k: v for k, v in os.environ.items() if k not in drop}  # the tool's own login only: no API key slips in
+    env = {k: v for k, v in without_secrets(keep=OWN_LOGIN.get(h, ())).items() if k not in drop}  # its own login only
     env.update(extra)
     transcript = host_dir / ("claude.jsonl" if h == "claude-code" else f"{h}.jsonl")
     started = time.time()
@@ -324,9 +358,12 @@ def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> 
     seconds = round(time.time() - started, 1)
     lines = transcript.read_text().splitlines()
     meta = PARSERS[h](lines)
+    u = meta.get("usage") or {}
+    # A tool stopped mid-attempt may never report its tokens: that is "unknown", not zero.
+    meta["usage_missing"] = not any(v for v in u.values() if isinstance(v, (int, float)))
     meta.update(harness=spec["harness"], model_sent=spec["model"], effort_sent=spec["effort"], access="native-login",
                 exit_code=code, timed_out=timed_out, agent_seconds=seconds,
-                cli_version=subprocess.run([cmd[0], "--version"], capture_output=True, text=True).stdout.strip()[:80],
+                cli_version=subprocess.run([cmd[0], "--version"], capture_output=True, text=True, env=env).stdout.strip()[:80],
                 outside_paths=outside_paths(meta["commands"], ws),
                 network_commands=[c[:200] for c in meta["commands"] if NETWORK_CMD.search(c or "")][:10])
     if spec["harness"] == "claude-code" and meta.get("tools_available") is not None:
@@ -371,6 +408,7 @@ def parse_opencode(lines):
         t, part = e.get("type"), e.get("part") or {}
         if t == "step_finish":
             out["turns"] += 1
+            out["failed"] = False
             tk = part.get("tokens") or {}
             u = out["usage"]
             u["input_tokens"] += tk.get("input") or 0
@@ -386,7 +424,7 @@ def parse_opencode(lines):
             if st.get("status") == "error" and re.search(r"denied|permission|not allowed|rejected|policy", json.dumps(st.get("error")), re.I):
                 out["denials"] += 1
         elif t == "error":
-            out["result_error"] = json.dumps(e.get("error"))[:400]
+            out["result_error"], out["failed"] = json.dumps(e.get("error"))[:400], True
     out["cost_usd"] = round(out["cost_usd"], 6)
     return out
 
@@ -422,7 +460,8 @@ def parse_agy(lines):
                             "reasoning_output_tokens": u.get("thinking_tokens") or 0}
             out["denied_actions"] = r.get("denied_actions") or []
             out["denials"] = max(len(out["denied_actions"]), out.get("refused_steps", 0))
-            if r.get("status") != "SUCCESS":
+            out["failed"] = r.get("status") != "SUCCESS"
+            if out["failed"]:
                 out["result_error"] = (r.get("status") or "") + " " + json.dumps(r.get("error"))[:300]
     return out
 
@@ -440,8 +479,11 @@ def adapt_instruction(text: str, ws: Path):
 
 
 def write_patch(ws: Path, base: str, patch: Path) -> int:
-    _git(ws, "add", "-A")
-    r = subprocess.run(["git", "-C", str(ws), "diff", "--cached", "--binary", base], capture_output=True)
+    git = ["git", f"--git-dir={git_copy(ws)}", f"--work-tree={ws}", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+    a = subprocess.run([*git, "add", "-A"], cwd=ws, capture_output=True, text=True)
+    r = subprocess.run([*git, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", base], cwd=ws, capture_output=True)
+    if a.returncode or r.returncode:  # never grade an attempt on a patch that could not be made
+        raise RuntimeError(f"could not read the attempt's changes: {(a.stderr or r.stderr.decode(errors='replace'))[-300:]}")
     patch.write_bytes(r.stdout)
     return len(r.stdout)
 
@@ -456,5 +498,7 @@ def replay_command(task_dir: Path, patch: Path, job: Path):
             {"PYTHONPATH": str(Path(__file__).resolve().parent / "harbor_agents")})
 
 
-def workspace_dir(run_id: str, name: str) -> Path:
+def workspace_dir(run_id: str, name: str, harness: str = "") -> Path:
+    if harness == "opencode":  # see SHELL_DENY; the folder is private to this user (macOS gives each user their own)
+        return Path(tempfile.gettempdir()).resolve() / "model-fit" / run_id / name
     return paths.home() / "workspaces" / run_id / name

@@ -14,6 +14,7 @@ Paste this into Claude Code, Codex, OpenCode, or Antigravity:
 Set up model-fit for me: https://github.com/Adhamhidawy/model-fit
 
 1. Run: uv tool install git+https://github.com/Adhamhidawy/model-fit.git
+   Then run: uv tool install harbor==0.28.0
    (If uv is missing, ask me before installing it: https://docs.astral.sh/uv/)
 2. Run: model-fit install
    This adds the plugin to every AI tool on this Mac. If the command isn't found, use ~/.local/bin/model-fit.
@@ -32,6 +33,8 @@ Prefer to do it yourself? See [Install](#install).
 3. **Check the tests first.** Before any model runs, model-fit makes sure the old code fails those tests and the real fix passes them, so a task can't be broken from the start.
 4. **See the price.** One short trial run per paid model, then an estimate against your spending cap. Nothing big runs until you say yes.
 5. **Run and read.** Every attempt runs in its own clean copy of the code and is graded in a Docker container. You get the results table.
+
+**Where your code goes:** to the companies behind the models you pick, the same as when you code with those models. Each attempt sends them parts of your repository. OpenRouter models get it through OpenRouter. Pick only models you're allowed to share the code with. model-fit itself collects nothing.
 
 There's also a 10-task demo pack built in. It's a quick way to see how model-fit works; for real answers, use your own repository.
 
@@ -120,6 +123,12 @@ Then install the `model-fit` command straight from GitHub. You don't need to clo
 uv tool install git+https://github.com/Adhamhidawy/model-fit.git
 ```
 
+model-fit runs and grades tasks with [Harbor](https://docs.harborframework.com/), so install that too, in the version model-fit was tested with:
+
+```bash
+uv tool install harbor==0.28.0
+```
+
 Then check your setup:
 
 ```bash
@@ -133,6 +142,8 @@ An OpenRouter key is optional. Your own tools' models work without one. To also 
 ```bash
 model-fit auth
 ```
+
+Use a key made just for this, with a [credit limit](https://openrouter.ai/settings/keys). It's the safest cap on what any run can spend.
 
 ## Add the plugin to your AI tools
 
@@ -195,7 +206,7 @@ Start a new session in your tool, in the terminal or the desktop app, and type:
 
 It explains what model-fit does, checks your setup, and lists every model you can compare. From there, `model-fit-compare` walks you through a comparison, and `model-fit-results` shows a run's results again. You can also ask in your own words: "use model-fit to compare two models on my repo".
 
-You pick the models, the tasks, the number of attempts, and the spending cap. The tool asks before pricing and before running.
+You pick the models, the tasks, the number of attempts, and the spending cap. The tool is told to ask you before pricing and before running. In Claude Code, only model-fit's free, read-only commands run without a permission prompt.
 
 model-fit needs Docker and its own folder, so if your tool runs commands in a sandbox (Codex and Antigravity do), let model-fit's commands run outside it. [Setups](docs/setups.md#driving-model-fit-from-each-tool) has the details for each tool.
 
@@ -209,7 +220,7 @@ If you'd rather not use another tool, run model-fit with no command:
 model-fit
 ```
 
-It opens a chat in your terminal where a cheap model (DeepSeek V4.1 Flash 1214, through your OpenRouter key) runs model-fit for you. Answer in your own words. Free steps run on their own; pricing and running wait for you to press Enter. The chat itself stops at 50 cents.
+It opens a chat in your terminal where a cheap model (DeepSeek V4.1 Flash 1214, through your OpenRouter key) runs model-fit for you. Answer in your own words. Free steps run on their own; anything that spends money, saves an approval, or isn't a plain model-fit command waits for you to press Enter. The chat itself stops at 50 cents.
 
 ## How I built it
 
@@ -235,14 +246,14 @@ model-fit uninstall
 ```
 
 ```bash
-uv tool uninstall model-fit
+uv tool uninstall model-fit harbor
 ```
 
 ```bash
 rm -rf ~/.model-fit
 ```
 
-The first removes what `model-fit install` added to your tools, the second removes the command, and the third removes tasks, runs, and saved results. To remove your OpenRouter key from the keychain, run `model-fit auth --delete` before uninstalling. If you added the plugin from the tool itself, remove it there too, for example with `claude plugin uninstall model-fit@model-fit`.
+The first removes what `model-fit install` added to your tools, the second removes the command and Harbor (leave out `harbor` if you use it for something else), and the third removes tasks, runs, and saved results. To remove your OpenRouter key from the keychain, run `model-fit auth --delete` before uninstalling. If you added the plugin from the tool itself, remove it there too, for example with `claude plugin uninstall model-fit@model-fit`.
 
 ## License
 

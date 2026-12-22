@@ -4,9 +4,10 @@ endpoint, through the user's OpenRouter key).
 
 How it behaves:
   - The person types anything; the driver answers and runs model-fit commands for them.
-  - Free commands (doctor, models, mine, build, gate, init, results, review pages, task-text proposals) run without
-    asking. Anything that spends money or records an approval (price, run, text --approve, review --labels, auth) and
-    any command that is not model-fit waits for the person to press Enter (mini-swe-agent's confirm mode).
+  - Free commands (doctor, models, mine, build, gate, init, results) run without asking, and only as one plain model-fit
+    command: a second command, a pipe, a redirect, a variable, a quote, or a line break makes it wait. Everything else
+    (price, run, text, review, install, auth, and any command that is not model-fit) waits for the person to press Enter
+    (mini-swe-agent's confirm mode).
   - When the driver needs the person, it ends its turn; whatever the person types comes back as its next message.
   - The driver's own spending stops at --cost-limit (default $0.50 per chat).
 """
@@ -17,10 +18,12 @@ from pathlib import Path
 
 from . import keys, paths, registry
 
-FREE = (r"^\s*echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\s*$",  # ending a turn to talk to the person
-        r"^\s*model-fit\s+(doctor|models|list|mine|build|gate|init|results|report|install)\b",
-        r"^\s*model-fit\s+text\s+(?!.*--approve)",
-        r"^\s*model-fit\s+review\s+(?!.*--labels)")
+# mini-swe-agent tests these with re.match, which only anchors the start, so each pattern must cover the whole command
+# (\Z). An argument is made of characters the shell gives no meaning to, and the options that name a file to write or
+# read (--out, --instruction-file) are left to the person.
+FREE = (r"\s*echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\s*\Z",  # ending a turn to talk to the person
+        r"\s*model-fit (?:doctor|models|mine|build|gate|init|results)"
+        r"(?: +(?!--(?:out|instruction-file)\b)[\w@.,:/+~=-]+)*\s*\Z")
 
 CHAT_RULES = """
 
@@ -32,8 +35,9 @@ replace anything above about slash commands or how the host shows messages.
 - Every reply runs exactly one bash command.
 - To talk to the person (a question, a short explanation, the results), write your message in plain words, then run
   exactly `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as the command. Their answer comes back as your next message.
-- Commands that cost money or record an approval (model-fit price, model-fit run, model-fit text --approve,
-  model-fit review --labels) wait for the person to press Enter. Before you run one, say what it does and what it costs.
+- Commands that cost money, record an approval, or write files (model-fit price, run, text, review) wait for the person
+  to press Enter. Before you run one, say what it does and what it costs.
+- Run one plain model-fit command at a time: no pipes, `&&`, redirects, quotes, or variables. Those wait for Enter too.
 - Run only model-fit commands. If something else seems needed, explain why and ask first.
 """
 
@@ -58,7 +62,7 @@ def driver_config(model_key: str) -> dict:
 
 
 def start(model_key: str = "deepseek-1214@high", cost_limit: float = 0.5, first_message: str | None = None):
-    key, _ = keys.get_key()
+    key, source = keys.get_key()
     if not key:
         raise SystemExit("The chat runs on a cheap model through your OpenRouter key: run `model-fit auth` first.\n"
                          "Inside Claude Code, Codex, OpenCode, or Antigravity you don't need a key: run `model-fit install` "
@@ -94,7 +98,10 @@ def start(model_key: str = "deepseek-1214@high", cost_limit: float = 0.5, first_
                   "whitelist_actions": list(FREE), "cost_limit": cost_limit, "step_limit": 0, "confirm_exit": True,
                   "output_path": str(out)},
         "model": driver_config(model_key),
-        "environment": {"cwd": os.getcwd(), "timeout": 4 * 3600},  # a run takes minutes; mini's default is 30 s
+        # A run takes minutes; mini's default is 30 s. The commands the driver runs don't get the key: model-fit reads it
+        # from the keychain itself. (A key the person set in their own shell is passed on: model-fit has no other copy.)
+        "environment": {"cwd": os.getcwd(), "timeout": 4 * 3600,
+                        "env": {"OPENROUTER_API_KEY": ""} if source == "keychain" else {}},
     })
     model = get_model(config=config["model"])
     env = get_environment(config["environment"], default_type="local")

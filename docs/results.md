@@ -2,7 +2,7 @@
 
 ## The table
 
-- **solved:** attempts solved out of attempts scored. Attempts that failed to run (an infrastructure or grading error) are retried and listed separately from the solve rate.
+- **solved:** attempts solved out of attempts scored. Attempts that failed to run (a grading error, a usage limit on your plan, or an expired login) are retried once and listed separately from the solve rate. If some attempts never got a result, the results say INCOMPLETE at the top.
 - **cost:** what the model cost. For your own tools it's an estimate at list price, marked `est.`; free OpenCode models show "free".
 - **per solve:** cost divided by solves, so failed attempts count toward it.
 - **median time** and **calls:** how long an attempt took and how many model calls (or tool turns) it made.
@@ -21,7 +21,7 @@ The automatic checks run on every task. Looking at tasks yourself is optional:
 model-fit review <run-id> --open
 ```
 
-It builds one page in the run folder that loads nothing from the internet, and opens it. Tasks where the models disagreed come first, because a broken test there could hand one model a fake win. Then tasks nobody solved, then tasks with review flags. Mark each task fair (P) or broken (F), add a note, export your labels, and save them:
+It builds one page in the run folder that loads nothing from the internet, and opens it. Tasks where the models' solve rates differ come first, because a broken test there could hand one model a fake win. Then tasks nobody solved, then tasks with review flags. Mark each task fair (P) or broken (F), add a note, export your labels, and save them:
 
 ```bash
 model-fit review <run-id> --labels ~/Downloads/labels-<run-id>.json

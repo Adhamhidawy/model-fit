@@ -12,6 +12,7 @@ probe()   tries the candidate commands inside the grader's own image, offline: t
 import fnmatch
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -67,10 +68,13 @@ def mine(repo: Path, limit: int = 200, max_source_files: int = 10) -> dict:
         changed = [l for l in git(repo, "diff", "--name-only", parent, sha, check=False).splitlines() if l]
         tests = [p for p in changed if is_test(p)]
         runnable = [p for p in tests if RUNNABLE.search(p)]
+        deleted = [l for l in git(repo, "diff", "--name-only", "--diff-filter=D", parent, sha, check=False).splitlines() if is_test(l)]
         src = [p for p in changed if not is_test(p) and SOURCE.search(p)]
         why = None
         if not runnable:
             why = "no runnable test file changed"
+        elif deleted:
+            why = "a test file was deleted"
         elif not src:
             why = "no source file changed"
         elif len(src) > max_source_files:
@@ -150,8 +154,10 @@ def candidates(d: dict) -> list[dict]:
                  "rerun": c.replace("--maxWorkers=3", "--maxWorkers=1") + " {files}"} for c in out]
     if d["runner"] == "jest":
         base = f"{d['run']} jest --testTimeout=60000"
-        return [{"now": base + " --maxWorkers=3 {files}", "still": base + " --maxWorkers=3", "rerun": base + " --runInBand {files}"},
-                {"now": base + " --runInBand {files}", "still": base + " --runInBand", "rerun": base + " --runInBand {files}"}]
+        # --runTestsByPath: jest reads a bare path as a pattern, and "(shop)" or "[id]" in one would not match itself.
+        by_path = " --runTestsByPath {files}"
+        return [{"now": base + " --maxWorkers=3" + by_path, "still": base + " --maxWorkers=3", "rerun": base + " --runInBand" + by_path},
+                {"now": base + " --runInBand" + by_path, "still": base + " --runInBand", "rerun": base + " --runInBand" + by_path}]
     return []
 
 
@@ -167,7 +173,11 @@ AGENT_TOOLCHAIN = (
 )
 
 
-def pm_step(pm: str, version: str | None) -> str:
+def pm_step(pm: str, version: str | None, berry: bool = False) -> str:
+    if pm == "yarn" and (berry or (version and not version.startswith("1."))):
+        # npm's "yarn" package stops at version 1; corepack fetches the rest, and keeps it for the offline test runs.
+        return ("ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0\n"
+                f"RUN npm install -g --force corepack --no-audit --no-fund && corepack enable && corepack prepare yarn@{version or 'stable'} --activate\n")
     if pm == "npm" and not version:
         return ""
     spec = f"{pm}@{version}" if version else f"{pm}@latest"
@@ -180,6 +190,15 @@ def pm_step(pm: str, version: str | None) -> str:
 def task_id(repo: Path, sha: str) -> str:
     name = re.sub(r"[^a-z0-9-]+", "-", repo.resolve().name.lower()).strip("-") or "repo"
     return f"{name}-{sha[:8]}"
+
+
+def refuse_outside_links(tree: Path, tid: str):
+    """A repository can hold a symbolic link to any path, and following one would copy that file into the task."""
+    root = tree.resolve()
+    for p in tree.rglob("*"):
+        if p.is_symlink() and not p.resolve().is_relative_to(root):
+            shutil.rmtree(tree.parent.parent)
+            raise SystemExit(f"{tid}: {p.relative_to(tree)} is a link to a place outside the repository, so model-fit won't use this commit")
 
 
 def build(repo: Path, sha: str, out_root: Path, instruction: str | None = None, cmd: dict | None = None,
@@ -200,17 +219,20 @@ def build(repo: Path, sha: str, out_root: Path, instruction: str | None = None, 
     src_tree = env / "repo"
     src_tree.mkdir(parents=True)
     subprocess.run(["tar", "-x", "-C", str(src_tree)], input=git(repo, "archive", parent, binary=True), check=True)
+    refuse_outside_links(src_tree, tid)
     changed = [l for l in git(repo, "diff", "--name-only", parent, sha).splitlines() if l]
     test_files = [p for p in changed if is_test(p)]
     runnable = [p for p in test_files if RUNNABLE.search(p)]
     src_files = [p for p in changed if not is_test(p)]
     if not runnable or not src_files:
         raise SystemExit(f"{tid}: the commit must change both runnable tests and other files")
+    if any(is_test(p) for p in git(repo, "diff", "--name-only", "--diff-filter=D", parent, sha).splitlines()):
+        raise SystemExit(f"{tid}: the commit deletes a test file, so the old and new tests can't be compared")
     start_tests = [p for p in git(repo, "ls-tree", "-r", "--name-only", parent).splitlines() if is_test(p)]
     (env / "Dockerfile").write_text(
         f"FROM {d['image']}\n"
         "RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates curl \\\n"
-        " && rm -rf /var/lib/apt/lists/*\n" + AGENT_TOOLCHAIN + pm_step(d["pm"], d["pm_version"]) +
+        " && rm -rf /var/lib/apt/lists/*\n" + AGENT_TOOLCHAIN + pm_step(d["pm"], d["pm_version"], "--immutable" in d["install"]) +
         "WORKDIR /app\nCOPY repo/ ./\n" + f"RUN {d['install']}\n"
         "RUN git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@localhost commit -q -m 'start' \\\n"
         " && rm -rf .git/logs\n")
@@ -219,7 +241,7 @@ def build(repo: Path, sha: str, out_root: Path, instruction: str | None = None, 
     (out / "instruction.md").write_text(body + f"\n\nThe code is in /app. Run tests with `{hint}`.\n")
     tests = out / "tests"
     tests.mkdir()
-    shutil.copytree(src_tree, tests / "deps" / "repo")
+    shutil.copytree(src_tree, tests / "deps" / "repo", symlinks=True)
     for f in start_tests:
         dst = tests / "protected" / f
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -240,7 +262,7 @@ def build(repo: Path, sha: str, out_root: Path, instruction: str | None = None, 
     (tests / "Dockerfile").write_text(
         f"FROM {d['image']}\n"
         "RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates rsync \\\n"
-        " && rm -rf /var/lib/apt/lists/*\n" + pm_step(d["pm"], d["pm_version"]) +
+        " && rm -rf /var/lib/apt/lists/*\n" + pm_step(d["pm"], d["pm_version"], "--immutable" in d["install"]) +
         "COPY deps/repo/ /deps/work/\nWORKDIR /deps/work\n" + f"RUN {d['install']}\n"
         "COPY . /tests/\nRUN rm -rf /tests/deps && chmod +x /tests/*.sh\nWORKDIR /deps/work\n")
     sol = out / "solution"
@@ -267,7 +289,7 @@ def build(repo: Path, sha: str, out_root: Path, instruction: str | None = None, 
 
 def write_commands(task: Path, cmd: dict, runnable: list[str]):
     tests = task / "tests"
-    (tests / "now_cmd.sh").write_text(f"#!/bin/bash\n# {CANARY}\ncd /deps/work\n" + cmd["now"].replace("{files}", " ".join(runnable)) + "\n")
+    (tests / "now_cmd.sh").write_text(f"#!/bin/bash\n# {CANARY}\ncd /deps/work\n" + cmd["now"].replace("{files}", " ".join(map(shlex.quote, runnable))) + "\n")
     (tests / "still_rerun.sh").write_text(f"#!/bin/bash\n# {CANARY}\ncd /deps/work\n" + cmd["rerun"].replace("{files}", '"$@"') + "\n")
     (tests / "still_cmd.sh").write_text(f"#!/bin/bash\n# {CANARY}\ncd /deps/work\n" + cmd["still"] + "\n")
     for p in tests.glob("*.sh"):
@@ -276,7 +298,7 @@ def write_commands(task: Path, cmd: dict, runnable: list[str]):
 
 # ---------------------------------------------------------------- probe
 
-TEST_FILE = re.compile(r"[\w./@-]+\.(?:test|spec)\.(?:tsx|ts|jsx|js|mts|cts|mjs|cjs)\b")
+TEST_FILE = re.compile(r"[\w./@()\[\]$+-]+\.(?:test|spec)\.(?:tsx|ts|jsx|js|mts|cts|mjs|cjs)\b")
 
 
 def failing_files(output: str) -> list[str]:
@@ -295,16 +317,11 @@ def exclude_flags(d: dict, files: list[str], start_tests: list[str] | None = Non
     if not files:
         return ""
     if d["runner"] == "jest":
-        return " " + " ".join(f"--testPathIgnorePatterns={shlex_quote(f)}" for f in files)
+        return " " + " ".join(f"--testPathIgnorePatterns={shlex.quote(re.escape(f))}" for f in files)
     keep = [f for f in (start_tests or []) if RUNNABLE.search(f) and f not in files]
     if not keep:
         raise ValueError("no test files left in the must-still-pass group")
-    return " " + " ".join(shlex_quote(f) for f in keep)
-
-
-def shlex_quote(s):
-    import shlex
-    return shlex.quote(s)
+    return " " + " ".join(shlex.quote(f) for f in keep)
 
 
 PROBE_RUN_TIMEOUT = 600  # one probe run (a test command in the grader image); a hang counts as a failed candidate
@@ -334,7 +351,7 @@ def probe(task: Path, repo: Path, d: dict, log=print) -> dict | None:
     with tempfile.TemporaryDirectory(prefix="mf-probe-") as tmp:
         Path(tmp, "ref.patch").write_text(patch)
         for i, c in enumerate(candidates(d)):
-            cmd = c["now"].replace("{files}", " ".join(runnable))
+            cmd = c["now"].replace("{files}", " ".join(map(shlex.quote, runnable)))
             res = {}
             for side in ("reference", "start"):
                 apply = "git apply --whitespace=nowarn /probe/ref.patch && " if side == "reference" else ""

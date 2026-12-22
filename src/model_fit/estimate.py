@@ -77,19 +77,24 @@ def antigravity(u: dict, p: dict) -> float:
 READERS = {"claude-code": claude, "codex": codex, "agy": antigravity}
 
 
+def no_usage(row: dict) -> bool:
+    """No token counts at all: a tool stopped at the time limit may never report them. Unknown, not free."""
+    return not any(v for v in (row.get("host_usage") or {}).values() if isinstance(v, (int, float)))
+
+
 def estimate(row: dict, prices: dict | None = None) -> dict:
     """{"usd": float or None, "basis": "...", "missing": reason or None} for one subscription row."""
     harness, model = split_arm(row.get("arm", ""))
     if harness == "opencode":
         c = row.get("host_cost_usd")
-        if c is None:
+        if c is None or (not c and no_usage(row)):
             return {"usd": None, "basis": "opencode", "missing": "OpenCode reported no cost"}
         return {"usd": round(c, 6), "basis": "as reported by OpenCode", "missing": None}
     reader = READERS.get(harness)
     if reader is None:
         return {"usd": None, "basis": harness, "missing": f"no estimate for {harness} setups"}
     u = row.get("host_usage") or {}
-    if not u:
+    if no_usage(row):
         return {"usd": None, "basis": harness, "missing": "the tool reported no token usage"}
     key, p = price_for(model, (prices or sheet())["models"])
     if p is None:

@@ -63,14 +63,14 @@ assert r["disagreed"] == ["t2", "t3"], r["disagreed"]
 # 4. The luck line.
 assert r["luck"] == {"attempts_per_model": 6, "pairs": 3, "gap_points": 69.8}, r["luck"]
 
-# 5. The rendered results: the numbers, a subscription shown as such (never $0), and no advice.
+# 5. The rendered results: the numbers, an unknown cost shown as such (never $0), and no advice.
 out = results.render(r)
 lines = out.splitlines()
 assert lines[1] == "3 tasks, 2 attempts per task, 3 models", lines[1]
 arow = next(l for l in lines if l.startswith("  a "))
 assert "3 of 6" in arow and "$0.0600" in arow and "$0.0200" in arow, arow
 brow = next(l for l in lines if l.startswith("  b "))
-assert "6 of 6" in brow and "subscription" in brow and "$0" not in brow, brow
+assert "6 of 6" in brow and "unknown" in brow and "$0" not in brow, brow
 assert "none scored" in next(l for l in lines if l.startswith("  c ")), out
 t2row = next(l for l in lines if l.startswith("  t2"))
 assert t2row.split() == ["t2", "1", "of", "2", "2", "of", "2", "not", "run"], t2row

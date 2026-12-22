@@ -66,13 +66,13 @@ assert "stop_zero_cost_empty" in (TMP / "t1/stops.jsonl").read_text()
 assert fin["reconciled_with_key_usage"] and fin["spent_usd_from_rows"] == 2.0, fin
 assert len(fin["not_run"]) == 6, fin["not_run"]
 
-# 2. Cap: each running episode reserves the per-attempt limit ($5). Cap $6.5, $1 episodes, concurrency 2:
-#    the first starts (0 + 0 + 1 <= 6.5); the second needs 0 + 5 + 1 = 6 <= 6.5, so it starts too; and so on
-#    until spent + 1 > 6.5.
+# 2. Cap: every paid episode reserves the per-attempt limit ($5) before it starts. Cap $6.5, $1 episodes, concurrency 2:
+#    the first starts (0 + 5 <= 6.5); a second beside it needs 10, so it waits; it starts at $1 spent (1 + 5 <= 6.5) and
+#    the third does not (2 + 5 > 6.5). Before 2026-12-22 only a $1 estimate was reserved, so the cap could be passed.
 runner.run_one = fake_factory([{"sleep": 0.05}])
-STATE["key_after"] = 10.0 + 6.0
+STATE["key_after"] = 10.0 + 2.0
 fin = runner.main(["x", "--run-id", "t2", "--out", str(TMP / "t2"), "--attempts", "2", "--cap", "6.5", "--concurrency", "2"] + ARGS)
-assert fin["spent_usd_from_rows"] <= 6.5 and "could pass the cap" in (TMP / "t2/stops.jsonl").read_text(), fin
+assert fin["spent_usd_from_rows"] == 2.0 and "could pass the $6.5 cap" in (TMP / "t2/stops.jsonl").read_text(), fin
 
 # 3. A harness crash becomes an unscored row with unknown cost, is rerun once, and never kills the run.
 runner.run_one = fake_factory([{"raise": True}, {}, {}, {}, {}, {}, {}, {}, {}])
@@ -182,5 +182,26 @@ log = err.getvalue()
 assert "started 1: arm-a web-01-exact-payment-status a1 (its first attempt builds the task's Docker image" in log, log
 assert log.count("still working: 1 episode(s) running") >= 3, log
 runner.HEARTBEAT_S = 60
+
+# 12. A resumed run counts what the key was billed for an attempt the interruption cut off (no row): the cap still holds.
+#     $1 in rows, but the key moved $6: with a $5 limit and a $10 cap, nothing more may start (6 + 5 > 10).
+one = ["--arms", "arm-a", "--tasks", "web-01-exact-payment-status,web-02-yearly-numbering", "--tasks-root", str(PACK), "--high-end", "arm-a=1.0"]
+runner.run_one = fake_factory([{}])
+STATE["key_after"] = 11.0
+runner.main(["x", "--run-id", "t12", "--out", str(TMP / "t12"), "--cap", "10"] + one)
+kept = (TMP / "t12" / "results.jsonl").read_text().splitlines()[0]
+(TMP / "t12" / "results.jsonl").write_text(kept + "\n")
+calls = {"n": 0}
+runner.run_one = counting
+STATE.update(key_before=16.0, key_after=16.0)
+runner.main(["x", "--run-id", "t12", "--out", str(TMP / "t12"), "--cap", "10", "--resume"] + one)
+assert calls["n"] == 0, "the resumed run ignored the $6 already billed"
+runner.main(["x", "--run-id", "t12", "--out", str(TMP / "t12"), "--cap", "20", "--resume"] + one)
+assert calls["n"] == 1, calls
+
+# 13. A second try of the same attempt gets its own folder, so the interrupted try is never read as its result.
+(TMP / "jobs" / "0001-a").mkdir(parents=True)
+assert runner.fresh(TMP / "jobs" / "0001-a").name == "0001-a-try2" and runner.fresh(TMP / "jobs" / "0002-a").name == "0002-a"
+
 shutil.rmtree(TMP, ignore_errors=True)
-print("runner tests: 11 scenarios passed")
+print("runner tests: 13 scenarios passed")

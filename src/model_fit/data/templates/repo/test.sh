@@ -29,7 +29,9 @@ while IFS= read -r f; do echo "Only in /work/$(dirname "$f"): $(basename "$f")" 
 if [ $EDIT -eq 1 ]; then echo 1 > $V/tests_edited.txt; elif [ $ADD -eq 1 ]; then echo 2 > $V/tests_edited.txt; else echo 0 > $V/tests_edited.txt; fi
 
 # The agent's source over the pristine install (its node_modules, build output, and git data are not used).
-rsync -a --delete --exclude node_modules --exclude .git --exclude dist --exclude coverage /app/ $W/ || {
+# Yarn 2+ keeps its install in .pnp.* and .yarn, not node_modules: those stay as the pristine install left them.
+rsync -a --delete --exclude node_modules --exclude .git --exclude dist --exclude coverage \
+  --exclude '/.pnp.*' --exclude /.yarn/cache --exclude /.yarn/unplugged --exclude /.yarn/install-state.gz /app/ $W/ || {
   echo "could not lay the agent's tree over the install" > $V/grader_error.txt; exit 1; }
 # Grading always uses the repo's original tests and test configuration.
 while IFS= read -r f; do [ -n "$f" ] && mkdir -p "$W/$(dirname "$f")" && cp "/tests/protected/$f" "$W/$f"; done < /tests/protected_tests.txt
@@ -43,7 +45,7 @@ done < /tests/protected_config.txt
 
 export CI=1   # not NO_COLOR: some repos test their own color detection
 # A crashed runner (exit >= 128), or one that ran no test files, is a grader error, not the model's failure.
-runner_ok() { [ "$1" -lt 128 ] && sed 's/\x1b\[[0-9;]*m//g' "$2" | grep -qE "Test Files +[0-9]+ (passed|failed)"; }
+runner_ok() { [ "$1" -lt 128 ] && sed 's/\x1b\[[0-9;]*m//g' "$2" | grep -qE "Test Files +[0-9]+ (passed|failed)|Test Suites: .*[0-9]+ (passed|failed)"; }  # vitest | jest
 
 /tests/still_cmd.sh > $V/still_pass.log 2>&1; STILL=$?
 if ! runner_ok $STILL $V/still_pass.log; then echo "test runner crashed (still group, exit $STILL)" > $V/grader_error.txt; exit 1; fi

@@ -2,7 +2,7 @@
 
 The rules (plan-short.md, Part 2, "Person steps are required only while we build"):
   1. The automatic checks (gate) always run on every task; a person's review is optional.
-  2. The page lists first the tasks where the models disagreed (one passed every attempt, another did not): a
+  2. The page lists first the tasks where the models disagreed (their solve rates on it differ): a
      broken test there can make a fake gap. Then tasks nobody solved, then tasks with review flags (test edits,
      commands naming hidden paths or git history, reads outside the workspace), then the rest.
   3. The results state what was not reviewed. A task marked broken is never dropped automatically: the results name
@@ -134,7 +134,8 @@ def lines(res: dict) -> list:
     d, du = len(s["disagreed"]), s["disagreed_unreviewed"]
     noun = "task where the models disagreed" if d == 1 else "tasks where the models disagreed"
     if not d:
-        line += "; the models agreed on every task."
+        done = res.get("scored_attempts", 0) >= res.get("expected_attempts", 0)
+        line += "; every model solved the same share of attempts on every task." if done and len(res["models"]) > 1 else "."
     elif not du:
         line += f"; the {d} {noun} {'was' if d == 1 else 'were'} reviewed."
     elif len(du) == d:
@@ -183,11 +184,12 @@ def _attempt(row: dict, run_dir: Path, task: Path) -> dict:
          "scored": row.get("scored", True), "flags": [k for f in row.get("flags", []) for k in f],
          "commands": [], "diff": "", "tests": {}}
     job = Path(row["job_dir"]) if row.get("job_dir") else None
-    host_dir = run_dir / "host" / job.parent.parent.name if job else None
+    host_dir = Path(row["host_dir"]) if row.get("host_dir") else run_dir / "host" / job.parent.parent.name if job else None
     if host_dir and host_dir.is_dir():  # a native-login episode: the CLI's own transcript and the patch it left
         from . import hostrun
         a["diff"] = clip((host_dir / "changes.patch").read_text(errors="ignore"), 12000) if (host_dir / "changes.patch").exists() else ""
-        for name, parse in (("claude.jsonl", hostrun.parse_claude), ("codex.jsonl", hostrun.parse_codex)):
+        for h, parse in hostrun.PARSERS.items():
+            name = "claude.jsonl" if h == "claude-code" else f"{h}.jsonl"
             if (host_dir / name).exists():
                 a["commands"] = [clip(str(c), 400) for c in parse((host_dir / name).read_text().splitlines())["commands"]][:200]
     elif job and job.is_dir():  # a mini-swe-agent episode in Harbor: its commands, and its tree against the start
@@ -234,6 +236,8 @@ def build_page(run_dir: Path, out: Path | None = None) -> Path:
         raise SystemExit(f"no run at {run_dir}")
     data = page_data(run_dir)
     out = Path(out) if out else run_dir / "review.html"
+    if out.exists() and "<title>model-fit review " not in out.read_text(errors="ignore")[:2000]:
+        raise SystemExit(f"{out} exists and is not a model-fit review page: give another name with --out")
     blob = json.dumps(data).replace("</", "<\\/")  # nothing in the data can close the script tag
     out.write_text(PAGE.replace("__BATCH__", html.escape(data["batch"])).replace("__DATA__", blob))
     return out

@@ -1,7 +1,7 @@
 [project]
 name = "model-fit"
 version = "0.1.0"
-description = "Find which model, effort, and harness is enough for your own coding tasks."
+description = "Compare coding models, effort levels, and coding agents on your own repository."
 requires-python = ">=3.12"
 authors = [{ name = "Adham Khaled" }]
 license = "MIT"

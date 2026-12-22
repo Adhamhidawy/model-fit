@@ -1,7 +1,9 @@
 """model-fit command line. Results go to stdout, progress to stderr; failure exits non-zero."""
 import argparse
+import functools
 import getpass
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -9,7 +11,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, keys, openrouter, paths, report, runner
+from . import __version__, keys, openrouter, paths, runner
 from . import gate as gate_mod
 from . import repotask
 from . import seal as seal_mod
@@ -97,13 +99,11 @@ def cmd_doctor(a):
 
 
 def cmd_list(a):
-    print("Task packs:")
+    print("Task packs that come with model-fit:")
     for pack in sorted(p for p in paths.packs_dir().iterdir() if p.is_dir()):
         tasks = sorted(t.name for t in pack.iterdir() if (t / "task.toml").exists())
         print(f"  {pack.name} ({len(tasks)} tasks): {', '.join(tasks)}")
-    print("Arms:")
-    for arm in paths.list_arms():
-        print(f"  {arm}  ({runner.model_of(arm)})")
+    print("Models: model-fit models")
     return 0
 
 
@@ -115,10 +115,12 @@ def _run_dir(run):
 def cmd_run(a):
     if a.plan:
         from . import flow
-        r = flow.run(Path(a.plan), run_id=a.run_id, concurrency=a.concurrency, log=print)
+        if a.resume and not a.run_id:
+            raise SystemExit("--resume needs the run to continue: add --run-id <run-id> (see ~/.model-fit/runs)")
+        r = flow.run(Path(a.plan), run_id=a.run_id, concurrency=a.concurrency, log=print, resume=a.resume)
         return 0 if r.get("reconciled") is not False else 1
     if not a.arms:
-        raise SystemExit("give --plan with a sealed plan file (model-fit init), or --arms")
+        raise SystemExit("give --plan with a sealed plan file (write one with model-fit init), or --models")
     if a.cap is None:
         raise SystemExit("give --cap (a hard dollar cap for the whole run)")
     tasks_root = Path(a.tasks_dir).resolve() if a.tasks_dir else paths.packs_dir() / a.pack
@@ -138,7 +140,9 @@ def cmd_run(a):
         argv.append("--resume")
     final = runner.main(argv)
     print(f"Run folder: {out}")
-    print(report.render(report.summarize(out)))
+    from . import results, review
+    r = results.build(out)
+    print(results.render(r, review.lines(r)))
     return 0 if final.get("reconciled_with_key_usage") is not False and not final.get("stopped") else 1
 
 
@@ -179,6 +183,8 @@ def _tasks_root(a):
 def cmd_init(a):
     from . import flow
     root = _tasks_root(a)
+    if not root.is_dir():
+        raise SystemExit(f"no task folder {root}")
     tasks = sorted(t.name for t in root.iterdir() if (t / "task.toml").exists()) if a.tasks == "all" else a.tasks.split(",")
     models = [m.strip() for m in a.models.split(",") if m.strip()]
     flow.init(Path(a.out), models, root, tasks, cap_usd=a.cap, attempts=a.attempts)
@@ -222,12 +228,6 @@ def cmd_chat(a):
     from . import chat
     out = chat.start(model_key=a.model, cost_limit=a.cost_limit)
     print(f"Chat saved: {out}", file=sys.stderr)
-    return 0
-
-
-def cmd_start(a):
-    from . import wizard
-    wizard.run_wizard(a.answers, out=a.out)
     return 0
 
 
@@ -368,29 +368,31 @@ def cmd_gate(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="model-fit", description="Find which model, effort, and harness is enough for your own coding tasks.")
+    p = argparse.ArgumentParser(prog="model-fit", allow_abbrev=False,
+                                description="Compare coding models, effort levels, and coding agents on your own repository.")
     p.add_argument("--version", action="version", version=f"model-fit {__version__}")
-    sub = p.add_subparsers(dest="cmd")
+    # No abbreviated options anywhere: a tool that checks for "--approve" must not miss "--appr".
+    sub = p.add_subparsers(dest="cmd", parser_class=functools.partial(argparse.ArgumentParser, allow_abbrev=False))
     s = sub.add_parser("auth", help="store your OpenRouter key in the macOS keychain (hidden prompt)")
     s.add_argument("--delete", action="store_true", help="remove the stored key")
     s.set_defaults(fn=cmd_auth)
     sub.add_parser("doctor", help="check Docker, Harbor, and the key (the key is never printed)").set_defaults(fn=cmd_doctor)
-    sub.add_parser("list", help="list task packs and arms").set_defaults(fn=cmd_list)
+    sub.add_parser("list", help="list the task packs that come with model-fit").set_defaults(fn=cmd_list)
     s = sub.add_parser("run", help="run a sealed plan and print the results")
     s.add_argument("--plan", "--decision", dest="plan", help="a sealed plan file: models, tasks, attempts, and cap come from it")
-    s.add_argument("--arms", help="comma-separated model names (see `model-fit models`), for a run without a plan")
+    s.add_argument("--models", "--arms", dest="arms", help="comma-separated model names (see `model-fit models`), for a run without a plan")
     s.add_argument("--pack", default="demo", help="a bundled task pack (default: demo)")
     s.add_argument("--tasks-dir", help="a folder of Harbor tasks instead of a bundled pack")
     s.add_argument("--tasks", default="all", help="comma-separated task names or prefixes (e.g. web-02), or 'all'")
     s.add_argument("--attempts", type=int, default=1)
     s.add_argument("--cap", type=float, default=None, help="hard dollar cap for the whole run")
-    s.add_argument("--high-end", type=float, default=0.5, help="worst-case dollars per episode, used by the cap check")
+    s.add_argument("--high-end", type=float, default=0.5, help=argparse.SUPPRESS)
     s.add_argument("--attempt-cost-limit", type=float, default=runner.DEFAULT_ATTEMPT_COST_LIMIT,
                    help="stop any single attempt past this many dollars (default 5)")
     s.add_argument("--concurrency", type=int, default=2)
     s.add_argument("--seed", type=int, default=20261209)
     s.add_argument("--run-id")
-    s.add_argument("--resume", action="store_true")
+    s.add_argument("--resume", action="store_true", help="continue an interrupted run (with --run-id): finished attempts are kept")
     s.set_defaults(fn=cmd_run)
     for name, fn, what in (("install", cmd_install, "put the model-fit skill and commands into every installed AI tool"),
                            ("uninstall", cmd_uninstall, "remove what model-fit install wrote")):
@@ -402,10 +404,6 @@ def main(argv=None):
     s.add_argument("--model", default="deepseek-1214@high", help="the driver model (an OpenRouter model, default DeepSeek V4.1 Flash 1214)")
     s.add_argument("--cost-limit", type=float, default=0.5, help="stop the chat's own model calls at this many dollars")
     s.set_defaults(fn=cmd_chat)
-    s = sub.add_parser("start", help="the setup wizard: models, efforts, tasks, plan, price, run, results")
-    s.add_argument("--answers", help="replay a JSON file of answers (scripted session)")
-    s.add_argument("--out", default="model-fit.plan.json")
-    s.set_defaults(fn=cmd_start)
     s = sub.add_parser("init", help="write the sealed run plan (models, tasks, attempts, cap) before any spend")
     s.add_argument("--models", required=True, help="comma-separated model names to compare (see `model-fit models`)")
     s.add_argument("--pack", default="demo")
@@ -415,7 +413,7 @@ def main(argv=None):
     s.add_argument("--attempts", type=int, default=3)
     s.add_argument("--out", default="model-fit.plan.json")
     s.set_defaults(fn=cmd_init)
-    s = sub.add_parser("price", help="one smoke episode per paid model, then a projection against the cap")
+    s = sub.add_parser("price", help="one short trial attempt per paid model, then the projected cost against the cap")
     s.add_argument("plan")
     s.add_argument("--smoke-task")
     s.set_defaults(fn=cmd_price)
@@ -468,8 +466,22 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd is None:  # plain `model-fit` opens the chat
         a = p.parse_args(["chat"])
+    os.environ.setdefault("HARBOR_TELEMETRY", "0")  # Harbor reports usage statistics unless told not to
     try:
         return a.fn(a)
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError) as e:
+        if os.environ.get("MODEL_FIT_DEBUG"):
+            raise
+        print(f"model-fit: can't open {e.filename or e} ({e.strerror or type(e).__name__}).", file=sys.stderr)
+        return 1
+    except (ValueError, RuntimeError) as e:
+        if os.environ.get("MODEL_FIT_DEBUG"):
+            raise
+        print(f"model-fit: {e}\n(Set MODEL_FIT_DEBUG=1 to see where this came from.)", file=sys.stderr)
+        return 1
     except PermissionError as e:
         # Seen 2026-12-21: Antigravity ran model-fit inside its terminal sandbox, which can't read ~/.model-fit.
         print(f"model-fit was not allowed to reach {e.filename or 'a file it needs'}.\n"

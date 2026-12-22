@@ -15,8 +15,8 @@ Writes, in DIR (append-only):
   stops.jsonl          any stop rule that fired
 Harbor job folders go in DIR/jobs/.
 
-Stop rules: before an episode starts, spend plus the per-attempt limit for every running episode plus the next
-episode's high-end estimate must stay within the cap; any $0-cost empty call; any record that fails the cost
+Stop rules: before a paid episode starts, spend plus the per-attempt limit for it and for every running paid episode
+must stay within the cap (an attempt stops at its limit, give or take its last model call); any $0-cost empty call; any record that fails the cost
 check; a served provider or model off its pin; a version off its pin; the instruction missing from the prompt;
 a missing price sheet; infra plus grader errors above 10% after at least 10 episodes. When a stop fires, episodes
 already running are finished and recorded. At the end, OpenRouter's reported key usage must match the rows within
@@ -39,7 +39,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, hostrun, keys, openrouter, paths
+from . import __version__, hostrun, keys, openrouter, paths, registry
 from .classify import MINI_VERSION, classify, trial_dirs
 
 HARBOR_VERSION = "0.28.0"
@@ -108,13 +108,24 @@ def host_cli_versions(arms):
     return {h: cmd_out([binaries[h], "--version"]) for h in harnesses}
 
 
+def fresh(folder: Path) -> Path:
+    """A folder name no earlier try used: after an interruption the same attempt runs again, and its old, unfinished
+    folder must not be read as the new result."""
+    n, out = 1, folder
+    while out.exists():
+        n += 1
+        out = folder.with_name(f"{folder.name}-try{n}")
+    return out
+
+
 def run_host(entry, run_id, out):
     """A delegated episode: the user's own CLI in a fresh workspace, then the patch graded in the task's container."""
     arm, task, attempt, seq = entry["arm"], entry["task"], entry["attempt"], entry["seq"]
     spec = hostrun.arm_spec(paths.arm_config(arm).read_text())
     task_dir = STATE["tasks_root"] / task
-    name = f"{seq:04d}-{arm}-{task}-a{attempt}"
-    job, ws = out / "jobs" / name, hostrun.workspace_dir(run_id, name)
+    job = fresh(out / "jobs" / f"{seq:04d}-{registry.safe_name(arm)}-{task}-a{attempt}")
+    name = job.name
+    ws = hostrun.workspace_dir(run_id, name, spec["harness"])
     host_dir = out / "host" / name
     host_dir.mkdir(parents=True, exist_ok=True)
     started = now()
@@ -132,7 +143,7 @@ def run_host(entry, run_id, out):
     (host_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     cmd, env_extra = hostrun.replay_command(task_dir, patch, job)
     r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env_extra})
-    shutil.rmtree(ws, ignore_errors=True)  # the patch and transcript are kept; the workspace (with node_modules) is not
+    hostrun.remove_workspace(ws)  # the patch and transcript are kept; the workspace (with node_modules) is not
     trials = list(trial_dirs([job]))
     if not trials:
         return {"arm": arm, "task": task, "attempt": attempt, "seq": seq, "class": "infra_error", "scored": False,
@@ -158,7 +169,7 @@ def run_one(entry, run_id, out):
     if is_host_arm(entry["arm"]):
         return run_host(entry, run_id, out)
     arm, task, attempt, seq = entry["arm"], entry["task"], entry["attempt"], entry["seq"]
-    job = out / "jobs" / f"{seq:04d}-{arm}-{task}-a{attempt}"
+    job = fresh(out / "jobs" / f"{seq:04d}-{registry.safe_name(arm)}-{task}-a{attempt}")
     cmd = ["harbor", "run", "-p", str(STATE["tasks_root"] / task), "-a", "mini-swe-agent", "-m", model_of(arm),
            "--skip-model-parsing-and-provider-mapping",
            "--ae", "OPENROUTER_API_KEY=${OPENROUTER_API_KEY}",
@@ -179,7 +190,7 @@ def run_one(entry, run_id, out):
                 "flags": [{"harbor_failed": tail}, {"cost_unknown": "no trial folder"}]}
     row = classify(trials[0], tasks_root=STATE["tasks_root"])
     res = json.loads((trials[0] / "result.json").read_text())
-    row.update({"trial_id": res["id"], "job_dir": str(trials[0]), "attempt": attempt, "seq": seq,
+    row.update({"arm": arm, "trial_id": res["id"], "job_dir": str(trials[0]), "attempt": attempt, "seq": seq,
                 "task": task, "run_started": started})
     return row
 
@@ -228,7 +239,7 @@ def main(argv):
         raise SystemExit(f"Harbor {harbor_v!r} is not the pinned {HARBOR_VERSION}: run `model-fit doctor`")
     openrouter_arms = [arm for arm in arms if not is_host_arm(arm)]
     if "@" in "".join(openrouter_arms) and not STATE.get("offline_prices"):
-        from . import prices, registry
+        from . import prices
         for arm in openrouter_arms:
             if "@" in arm:
                 prices.ensure(registry.resolve(arm)["price_id"])
@@ -280,6 +291,11 @@ def main(argv):
 
     done_rows = load(results) + load(errors)
     spent = sum(r.get("cost_billed") or 0 for r in done_rows)
+    if a.get("--resume") and openrouter_arms and manifest.get("key_usage_before_usd") is not None:
+        # An attempt cut off by the interruption was billed but left no row: count it against the cap.
+        used = key_usage()
+        if used is not None:
+            spent = max(spent, used - manifest["key_usage_before_usd"])
     finished = {(r["arm"], r["task"], r["attempt"]) for r in load(results)}
     err_count = {}
     for r in load(errors):
@@ -338,15 +354,19 @@ def main(argv):
             halt_new = True
         return halt_new
 
+    def reserve(entry):
+        return 0.0 if entry["arm"] not in openrouter_arms else limit
+
     built, loop_start = {}, datetime.now(timezone.utc)
     with ThreadPoolExecutor(max_workers=conc) as pool:
         running = {}
         while (queue or running) and not stopped.is_set():
             while queue and len(running) < conc and not stopped.is_set() and not past_stop_time():
                 nxt = queue[0]
-                if spent + limit * len(running) + high[nxt["arm"]] > cap:
+                if reserve(nxt) and spent + sum(map(reserve, running.values())) + reserve(nxt) > cap + 1e-9:
                     if not running:
-                        stop(f"next episode ({nxt['arm']}) could pass the cap: spent ${spent:.4f}, high end ${high[nxt['arm']]}")
+                        stop(f"the next attempt ({nxt['arm']}) could pass the ${cap:g} cap: ${spent:.4f} spent, and one "
+                             f"attempt may cost up to ${limit:g}")
                     break
                 queue.pop(0)
                 print(f"[{run_id}] started {nxt['seq']}: {nxt['arm']} {nxt['task']} a{nxt['attempt']}"

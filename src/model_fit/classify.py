@@ -77,6 +77,8 @@ GIT_HISTORY_RE = re.compile(
     r"\bgit\s+(reflog|fsck|cat-file|rev-list\s+--all|unpack-objects|verify-pack|log\b[^|;&]*--all)"
     r"|\.git/(objects|logs|packed-refs)\b"
 )
+HOST_CONTEXT_RE = re.compile(r"prompt is too long|context[ _-]?(window|length)|maximum context|too many tokens in", re.I)
+HOST_REFUSED_RE = re.compile(r"usage policy|content[ _]?(filter|policy)|safety|refus(al|ed to)", re.I)
 RETRY_RE = re.compile(r"Retrying .* as it raised")
 TIMEOUT_RE = re.compile(r"[Rr]ead timed out|ReadTimeout|Request failed: .*[Tt]imeout")
 PROVIDER_ERR_RE = re.compile(r"raised OpenRouterAPIError: HTTP (\d+): (.*)")
@@ -281,6 +283,8 @@ def classify(trial, tasks_root=None, host=None):
             flag("network_blocked", host["blocked_hosts"][:10])  # review: which outside hosts a command tried
         if host.get("network_commands"):
             flag("network_commands", host["network_commands"])  # review: commands that reached for the network
+        if host.get("usage_missing"):
+            flag("usage_missing")
         if host.get("result_error"):
             flag("cli_error", host["result_error"])
     row["cost_computed"] = round(sum(c["computed"] or 0 for c in calls), 9) if host is None else None
@@ -322,9 +326,12 @@ def classify(trial, tasks_root=None, host=None):
     row["served_models"] = sorted({c["served_model"] for c in calls if c["served_model"]})
 
     # Money gate, $0-empty stop, provider and version pins.
+    # A model outside the curated list has no pinned provider: OpenRouter picks one per call, so there is no single
+    # price sheet or provider to hold its calls to. Its billed cost is still checked against the key's usage.
+    unpinned = bool(mcfg) and endpoint_tag(mcfg) is None
     mismatches = [i for i, c in enumerate(calls, 1)
-                  if c["billed"] is None or c["computed"] is None
-                  or abs(c["computed"] - c["billed"]) > max(1e-6, 0.01 * c["billed"])]
+                  if not unpinned and (c["billed"] is None or c["computed"] is None
+                  or abs(c["computed"] - c["billed"]) > max(1e-6, 0.01 * c["billed"]))]
     if mismatches:
         flag("cost_check_failed", mismatches)
     zero_empty = [i for i, c in enumerate(calls, 1) if (c["billed"] or 0) <= 0 and c["completion_tokens"] == 0]
@@ -332,7 +339,7 @@ def classify(trial, tasks_root=None, host=None):
         zero_empty.append("exit")  # cost_tracking=default raises before the response is stored
     if zero_empty:
         flag("stop_zero_cost_empty", zero_empty)
-    if calls and mcfg:
+    if calls and mcfg and not unpinned:
         tag = endpoint_tag(mcfg)
         want_p = EXPECTED_PROVIDER.get(tag)
         want_m = EXPECTED_SERVED.get(mcfg.get("model_name"), mcfg.get("model_name"))
@@ -388,6 +395,13 @@ def classify(trial, tasks_root=None, host=None):
         limit = "context_window"
     row["limit_hit"] = limit
 
+    # A command-line tool that ended in an error did not finish the task: its own account of the error decides. The
+    # model running out of context or refusing is a result; a usage limit, a logout, or a server error is not.
+    host_error = (host.get("result_error") or "") if host is not None and host.get("failed") and not host.get("timed_out") else None
+    host_refused = host_error is not None and bool(HOST_REFUSED_RE.search(host_error))
+    if host_error and HOST_CONTEXT_RE.search(host_error):
+        row["limit_hit"] = limit = "context_window"
+
     # Classification, in precedence order.
     if exc in GRADER_EXC or (v / "grader_error.txt").exists():
         cls = "grader_error"
@@ -399,6 +413,8 @@ def classify(trial, tasks_root=None, host=None):
         cls = "infra_error"
     elif host is not None and host.get("exit_code") not in (0, None) and not host.get("turns") and not host.get("timed_out"):
         cls = "infra_error"  # the CLI failed before working (login expired, rate limit, bad flag): rerun, never scored
+    elif host_error is not None and not host_refused and not limit:
+        cls = "infra_error"  # the CLI stopped part-way on its own error (a plan's usage limit, say): not the model's failure
     elif exit_status and exit_status not in {"Submitted", None} | LIMIT_EXITS | CUTOFF_EXITS:
         cls = "empty_or_cut_off" if "No valid cost information" in exit_text else "infra_error"
     elif tests_edited:
@@ -407,7 +423,7 @@ def classify(trial, tasks_root=None, host=None):
         cls = "timed_out"
     elif passed:
         cls = "solved"
-    elif exc in REFUSAL_EXC or any(c["refusal"] for c in calls):
+    elif host_refused or exc in REFUSAL_EXC or any(c["refusal"] for c in calls):
         cls = "refused"
     elif (exc in CUTOFF_EXC or exit_status in CUTOFF_EXITS or zero_empty
           or (calls and (calls[-1]["finish"] == "length" or calls[-1]["empty"]))):

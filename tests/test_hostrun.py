@@ -131,13 +131,15 @@ assert m["commands"] == ["npm test", "/Users/x/a", '{"query": "fix"}'] and m["to
 assert (m["denials"], m["usage"]["cache_read_input_tokens"], m["usage"]["reasoning_output_tokens"]) == (1, 15044, 143), m
 assert sorted({x for x in m["tools_used"] if hostrun.RISKY_TOOL.search(x)}) == ["search_web"]  # web search is flagged
 # 12. Isolation settings: OpenCode denies outside folders, web, MCP, subagents, and shell commands naming home folders,
-#     URLs, or download tools, then allows commands naming this workspace (last match wins); Antigravity allows its
+#     URLs, or download tools, with no later rule that lifts a denial (last match wins); Antigravity allows its
 #     sandboxed shell and denies URL and MCP access; network-reaching commands are recognized.
-cfg = hostrun.opencode_config(WS)
+cfg = hostrun.opencode_config()
 acts = {(p["action"], p["resource"], p["effect"]) for p in cfg["permissions"]}
 for a in ("external_directory", "webfetch", "websearch", "subagent"):
     assert (a, "*", "deny") in acts, a
-assert ("shell", "*curl*", "deny") in acts and cfg["permissions"][-1] == {"action": "shell", "resource": f"*{WS}*", "effect": "allow"}
+assert ("shell", "*curl*", "deny") in acts and all(p["effect"] == "deny" for p in cfg["permissions"])
+OW = hostrun.workspace_dir("r1", "0001-x", "opencode")
+assert not str(OW).startswith("/Users/") and hostrun.workspace_dir("r1", "0001-x", "codex").is_relative_to(hostrun.paths.home()), OW
 assert hostrun.AGY_SETTINGS["permissions"] == {"allow": ["command(*)"], "deny": ["read_url(*)", "execute_url(*)", "mcp(*)"]}
 assert hostrun.AGY_SETTINGS["allowNonWorkspaceAccess"] is False
 assert [bool(hostrun.NETWORK_CMD.search(c)) for c in ("curl -s https://x.io", "npm install left-pad", "npm test", "git status")] == [True, True, False, False]

@@ -47,7 +47,7 @@ def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict
     if paid:
         run_id = "price-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         out = paths.runs_dir() / run_id
-        lim = smoke_limit(d["cap_usd"])
+        lim = smoke_limit(d["cap_usd"], len(paid))
         # Each smoke attempt is stopped at `lim`, so that is what the runner reserves for it: a flat $0.50 used to
         # block the rerun of a failed smoke attempt under a 50-cent cap.
         runner.main(["price", "--run-id", run_id, "--out", str(out), "--arms", ",".join(paid), "--tasks", task,
@@ -69,9 +69,10 @@ def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict
     return rec
 
 
-def smoke_limit(cap_usd: float) -> float:
-    """Where a smoke attempt is stopped: half the cap, between $0.25 and $5."""
-    return round(min(5.0, max(0.25, cap_usd / 2)), 4)
+def smoke_limit(cap_usd: float, n_paid: int = 1) -> float:
+    """Where a smoke attempt is stopped: half the cap, between $0.25 and $5, and never more than each paid model's share
+    of the cap, so every model's smoke attempt can start."""
+    return round(min(5.0, max(0.25, cap_usd / 2), cap_usd / max(n_paid, 1)), 4)
 
 
 def failure_reasons(run_dir: Path, arms: list) -> list:
@@ -87,11 +88,16 @@ def failure_reasons(run_dir: Path, arms: list) -> list:
     return out
 
 
-def attempt_limit(high_end: dict) -> float:
-    """The per-attempt stop for a priced run: twice the priced worst case of its costliest arm, between $0.25 and $5.
-    The runner reserves this much for every running episode, so a small cap no longer forces one episode at a time."""
+def attempt_limit(high_end: dict, cap_usd: float | None = None, projected: float = 0.0) -> float:
+    """The per-attempt stop for a priced run, the same for every attempt: twice the priced worst case of its costliest
+    arm, between $0.25 and $5. The runner reserves this much before it starts a paid attempt, so under a small cap it
+    shrinks to the room the expected spend (half the projection, which carries a 2x margin) leaves, but never below the
+    priced worst case itself."""
     worst = max([v for v in high_end.values() if v] or [0.5])
-    return round(min(5.0, max(0.25, 2 * worst)), 4)
+    limit = min(5.0, max(0.25, 2 * worst))
+    if cap_usd is not None:
+        limit = min(limit, max(worst, cap_usd - projected / plan.MARGIN), cap_usd)
+    return round(limit, 4)
 
 
 def pins_for(arms, manifest) -> dict:
@@ -107,7 +113,7 @@ def pins_for(arms, manifest) -> dict:
     return out
 
 
-def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=print) -> dict:
+def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=print, resume: bool = False) -> dict:
     d = decision.read(plan_path)
     pr_path = Path(plan_path).with_suffix(".price.json")
     if not pr_path.exists():
@@ -118,10 +124,18 @@ def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=pr
     arms = list(d["models"])
     run_id = run_id or datetime.now(timezone.utc).strftime("run-%Y%m%d-%H%M%S")
     out = paths.runs_dir() / run_id
-    runner.main(["run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(d["tasks"]),
+    if resume and not (out / "manifest.json").exists():
+        raise SystemExit(f"nothing to resume: no run at {out}")
+    argv = (["run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(d["tasks"]),
                  "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(d["cap_usd"]),
                  "--high-end", ",".join(f"{a}={pr['high_end'].get(a, 0.5)}" for a in arms),
-                 "--attempt-cost-limit", str(attempt_limit(pr["high_end"])), "--concurrency", str(concurrency)])
+                 "--attempt-cost-limit", str(attempt_limit(pr["high_end"], d["cap_usd"], pr["projection"]["total"])),
+                 "--concurrency", str(concurrency)] + (["--resume"] if resume else []))
+    try:
+        runner.main(argv)
+    except KeyboardInterrupt:
+        raise SystemExit(f"\nStopped. Finished attempts are saved in {out}. Continue without paying for them again:\n"
+                         f"  model-fit run --plan {plan_path} --run-id {run_id} --resume")
     manifest = json.loads((out / "manifest.json").read_text())
     task_hash = hashlib.sha256(json.dumps(manifest["tasks"], sort_keys=True).encode()).hexdigest()[:16]
     r = results.build(out)

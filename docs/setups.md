@@ -11,27 +11,31 @@
 | OpenRouter, curated | `<key>@<effort>` | `deepseek-1214@high` |
 | OpenRouter, any other model | `or.<id>@default` | `or.qwen/qwen3.8-max@default` |
 
-`model-fit models` lists what you can use. It asks each installed tool for its own list, with no prompt sent and nothing spent: Claude Code and Codex report each model with its effort levels, OpenCode and Antigravity report their model ids. OpenCode's effort variants aren't listed reliably, so model-fit accepts the variant you name and OpenCode itself refuses an unknown one at the price step.
+`model-fit models` lists what you can use. It asks each installed tool for its own list, with no prompt sent and nothing spent: Claude Code and Codex report each model with its effort levels, OpenCode and Antigravity report their model ids. OpenCode's effort variants aren't listed reliably, so model-fit accepts the variant you name, and OpenCode decides what to do with one it doesn't know when the run starts.
 
-The 10 curated OpenRouter models are each pinned to their maker's own endpoint, with the effort levels I checked and the date I checked them. model-fit refuses an unlisted effort and a floating "latest" alias, so you always know what ran.
+The 10 curated OpenRouter models are each pinned to their maker's own endpoint, with the effort levels I checked and the date I checked them. For any other OpenRouter model, OpenRouter picks the provider for each call, so the provider can change during a run. model-fit refuses an unlisted effort and a floating "latest" alias, so you always know what ran.
 
 ## Driving model-fit from each tool
 
 model-fit itself needs Docker, the network, and its own folder (`~/.model-fit`), so the tool driving it has to let model-fit's commands run outside any sandbox:
 
-- **Claude Code:** the model-fit commands pre-approve `model-fit` commands only; anything else still asks you.
+- **Claude Code:** the model-fit commands pre-approve only `model-fit doctor`, `models`, `mine`, and `results`, which are free and change nothing in your project. Everything else asks you, including pricing and running.
 - **Codex:** its default sandbox blocks model-fit. In my tests I started Codex with `--dangerously-bypass-approvals-and-sandbox` and asked it to run only model-fit commands; weigh that before you do the same.
-- **OpenCode:** it has no sandbox, and its default permissions allow shell commands.
+- **OpenCode:** it has no sandbox, and its default permissions allow shell commands, so it won't show a prompt before a paid run. model-fit's skill tells it to ask you first; the plan's cap is the hard limit.
 - **Antigravity:** allow `command(model-fit*)` in its permissions. In my test it first ran model-fit inside its terminal sandbox, which failed, then reran it outside the sandbox, which worked.
 
 ## How your own tools' models run
 
 model-fit launches the official tool you already have installed, as you, under the login it already has. It never reads, copies, or stores your logins. Each attempt:
 
-1. copies the task's old code into a fresh folder under `~/.model-fit/workspaces/` and installs its dependencies there;
+1. copies the task's old code into a fresh folder (under `~/.model-fit/workspaces/`, or your Mac's temporary folder for OpenCode) and installs its dependencies there;
 2. runs the tool headless in that folder (`claude -p`, `codex exec`, `opencode run`, or `agy -p`) with settings that keep it to the folder;
 3. saves the change it made as a patch and deletes the folder;
 4. grades the patch in the same Docker container, with the same tests, as every other model.
+
+**Only use repositories you trust.** Step 1 runs the repository's own install (`npm ci`, `pnpm install`, or `yarn install`) on your Mac, outside any sandbox, with the packages that old commit asked for. Install scripts in the repository or its packages run as you, just like when you install the project yourself.
+
+Keys and tokens set in your terminal are kept out of both the install and the agent: any variable whose name looks like a key, token, secret, or password. Two exceptions: installs keep `NPM_TOKEN` and `NODE_AUTH_TOKEN` (for private packages), and Claude Code keeps its own login token. So sign in to each tool with its own login; a tool that relies on a key in an environment variable won't find it here.
 
 How tightly each tool can be held to the folder differs:
 
@@ -39,14 +43,20 @@ How tightly each tool can be held to the folder differs:
 |---|---|---|
 | Claude Code | Its OS sandbox plus workspace-only permissions; only Bash, Read, Edit, Write, Glob, and Grep; no web tools, memory, MCP servers, or your settings | Reads of the home folder, the hidden tests, and `~/.ssh` refused; no outside network |
 | Codex | An ephemeral session that ignores your config, a workspace-write permission profile, web search off, localhost-only network | The same refusals |
-| OpenCode | A private server with an empty config folder, deny rules for outside folders, web, MCP, subagents, and shell commands that name home folders, URLs, or download tools | Outside reads and `curl` refused after the rules; it has **no OS sandbox** for its shell, so the rules match command text, not every possible path |
+| OpenCode | A private server with an empty config folder, deny rules for outside folders, web, MCP, subagents, and shell commands that name home folders, URLs, or download tools | Outside reads and `curl` refused after the rules; it has **no OS sandbox** for its shell, so the rules match command text, and a command written another way can get past them. Treat it as not isolated |
 | Antigravity | Its terminal sandbox (no network), workspace-only file access, URL and MCP access denied | Outside reads and `curl` refused; **its web search can't be turned off**, and your own Antigravity rules and skills still load |
 
 Any read outside the folder that shows up in a transcript, any command that reaches for the network, and any web or browser tool use flags the attempt for review. Results say which models ran less isolated.
 
 ## How OpenRouter models run
 
-mini-swe-agent runs each OpenRouter model inside the task's Docker container, through your OpenRouter key. Inside each container model-fit pins Node 24.23.0, uv 0.13.13, mini-swe-agent 2.4.6, litellm 1.114.0, orjson 3.13.0, and fastapi 0.168.1, with uv's `--exclude-newer 2026-12-18T00:00:00Z` so nothing they pull in drifts. Each run's manifest records the Docker base-image digests.
+mini-swe-agent runs each OpenRouter model inside the task's Docker container, through your OpenRouter key.
+
+While an attempt runs, the key is in that container and in the command that starts the agent. Another program on your Mac could read it from the process list, and a model that went looking for it inside the container could probably find it. The container can only reach `openrouter.ai`. A key with a credit limit keeps the risk small.
+
+Inside each container model-fit pins Node 24.23.0, uv 0.13.13, mini-swe-agent 2.4.6, litellm 1.114.0, orjson 3.13.0, and fastapi 0.168.1, with uv's `--exclude-newer 2026-12-18T00:00:00Z` so nothing they pull in drifts. Each run's manifest records the Docker base-image digests.
+
+Harbor normally sends its makers anonymous usage statistics (model names, token counts, cost, and timing; no code). model-fit turns that off. To allow it, set `HARBOR_TELEMETRY=1`.
 
 ## The vendors' terms
 

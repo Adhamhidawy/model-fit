@@ -31,6 +31,8 @@ found, tell the person, show them this line, and run it only after they say yes 
 
 `uv tool install git+https://github.com/Adhamhidawy/model-fit.git`
 
+model-fit also needs Harbor, and `model-fit doctor` prints the line that installs the right version if it is missing.
+
 If it still isn't found afterwards, ask them to run `uv tool update-shell` and start a new session.
 
 ## Ground rules
@@ -46,6 +48,9 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
   save it to a file, and show it to the person. Either way, get their OK (or their edit) before approving.
 - **The person chooses:** never pick the models, the tasks, the number of attempts, or the cap yourself. The person
   names them. A reply like "go ahead" or "yes" does not name them: ask again, with two or three concrete options.
+- **Their code:** each model's provider receives parts of the repository. Before pricing or running on the person's own
+  repository, name the providers their models send code to, and leave out any the person isn't comfortable with. Only
+  use a repository they trust: its install scripts run on their Mac.
 - **Money:** ask before `model-fit price` (it spends a little on one short attempt per paid model) and before
   `model-fit run` (show the projected cost and the cap first). The person's own tools have no per-call bill: they use
   the person's plan, so also say how many attempts will run on each of their tools (tasks times attempts), and model-fit
@@ -84,4 +89,5 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
    page: `model-fit review <run-id> --open`. They label each task fair or broken and export the labels; when they give
    you the file, run `model-fit review <run-id> --labels <file>` and show the new `Review:` line.
 
-Build, gate, and run take minutes. Start them, wait, and report. If a command fails, show its error and stop.
+Build, gate, and run take minutes. Start them, wait, and report. If a command fails, show its error and stop. If a run
+was interrupted, offer to continue it: `model-fit run --plan <plan> --run-id <run-id> --resume` keeps finished attempts.

@@ -1,5 +1,5 @@
 """Price a run before it starts: one smoke episode per paid arm on one task, then a projection for the whole run
-against the decision file's cap. A projection past the cap is refused. Subscription arms have no per-call bill: they
+against the plan's cap. A projection past the cap is refused. Subscription arms have no per-call bill: they
 are listed, not priced. The projection is a rough guide (tasks differ in size), so it carries a margin, and the
 runner's own cap still stops the run mid-way if real spend heads past it."""
 import json
@@ -22,7 +22,7 @@ def project(smoke_cost: dict, n_tasks: int, attempts: int, margin: float = MARGI
 def check_cap(projection: dict, cap: float):
     if projection["total"] > cap:
         raise SystemExit(f"projected ${projection['total']:.2f} (with a {projection['margin']:g}x margin) is past the "
-                         f"${cap:.2f} cap: run fewer tasks, attempts, or arms, or write a new decision file with a higher cap")
+                         f"${cap:.2f} cap: use fewer tasks, attempts, or models, or write a new plan with a higher cap")
     return True
 
 

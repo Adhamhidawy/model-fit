@@ -84,5 +84,5 @@ out = (" FAIL   main  build/jsx-types.test.ts > published declarations > x\n \u2
 assert repotask.failing_files(out) == ["build/jsx-types.test.ts", "src/b.spec.tsx", "src/helper/concurrent.test.ts"], repotask.failing_files(out)
 start = ["src/a.test.ts", "build/a b.test.ts", "src/__tests__/helper.ts", "src/c.spec.tsx"]
 assert repotask.exclude_flags({"runner": "vitest"}, ["build/a b.test.ts"], start) == " src/a.test.ts src/c.spec.tsx"
-assert repotask.exclude_flags({"runner": "jest"}, ["x.test.js"]) == " --testPathIgnorePatterns=x.test.js"
+assert repotask.exclude_flags({"runner": "jest"}, ["x.test.js"]) == " --testPathIgnorePatterns='x\\.test\\.js'"  # a pattern
 print("repotask tests: 6 checks passed")

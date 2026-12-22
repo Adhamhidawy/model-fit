@@ -38,9 +38,10 @@ for p in (Path(x) for paths_ in res.values() for x in paths_):
         k, v = line.split(":", 1)
         assert re.match(r"^[a-z-]+$", k) and (v.strip().startswith('"') or k in ("name", "allowed-tools") or "\n" not in v), (p, line)
 
-# 3. Per-tool differences: Claude commands pre-approve model-fit only; Codex's and Antigravity's command skills are named
+# 3. Per-tool differences: Claude commands pre-approve only the free, read-only commands; Codex's and Antigravity's command skills are named
 #    and carry no $ARGUMENTS; OpenCode keeps $ARGUMENTS.
-assert "allowed-tools: Bash(model-fit:*)" in (HOME / ".claude/commands/model-fit-compare.md").read_text()
+cc = (HOME / ".claude/commands/model-fit-compare.md").read_text()
+assert ("allowed-tools: Bash(model-fit doctor:*), Bash(model-fit models:*), Bash(model-fit mine:*), Bash(model-fit results:*)\n") in cc, cc
 ag = (HOME / ".gemini/config/skills/model-fit-compare/SKILL.md").read_text()
 assert ag.startswith("---\nname: model-fit-compare\n") and "$ARGUMENTS" not in ag
 cx = (HOME / ".codex/skills/model-fit-compare/SKILL.md").read_text()

@@ -27,7 +27,13 @@ assert classify.provider_errors(outer) == {"http": 429, "message": "Rate limit e
 assert classify.provider_errors("Submitted\n") is None
 
 # 4. The smoke reservation is the smoke attempt's own stop: half the cap, between $0.25 and $5.
+#    With several paid models it is at most each one's share of the cap, so all of them can start.
 assert (flow.smoke_limit(0.5), flow.smoke_limit(1.0), flow.smoke_limit(20)) == (0.25, 0.5, 5.0)
+assert (flow.smoke_limit(0.10), flow.smoke_limit(0.9, 3)) == (0.10, 0.3)
+#    A run's per-attempt limit: twice the worst case ($0.28 -> $0.56), but under a $0.50 cap with $0.20 projected (so $0.10
+#    expected) it shrinks to the $0.40 left; never below the worst case, never above the cap.
+assert flow.attempt_limit({"a": 0.28}) == 0.56 and flow.attempt_limit({"a": 0.28}, 0.5, 0.2) == 0.4
+assert flow.attempt_limit({"a": 0.28}, 0.5, 0.5) == 0.28 and flow.attempt_limit({"a": 0.28}, 5.0, 1.0) == 0.56
 
 # 5. flow.price under a $0.50 cap: each paid arm is reserved $0.25, so after one $0.0066 smoke attempt a rerun still
 #    fits ($0.0066 + $0.25 <= $0.50). A failed arm is reported with the provider's words.
@@ -73,4 +79,42 @@ flow.runner.main = fake_runner(fail_deepseek=False)
 rec = flow.price(dec, log=lambda *a: None)
 assert abs(rec["projection"]["total"] - 0.0548) < 1e-9, rec["projection"]
 
-print("price tests: 6 checks passed")
+# 7. A projection past the cap ($4.80 against $2.00) is refused and not saved; an edited plan is refused before the run.
+#    $0.40 x 2 tasks x 3 attempts x 2 = $4.80; the model on the person's own plan is listed, not priced.
+dec2 = HOME / "d2.json"
+flow.init(dec2, ["deepseek-1214@high", "claude-code.claude-haiku-5-5@low"], paths.packs_dir() / "demo",
+          ["web-01-exact-payment-status", "web-02-yearly-numbering"], cap_usd=2.0, attempts=3)
+
+
+def costly(argv):
+    out = Path(argv[argv.index("--out") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.jsonl").write_text(json.dumps({"arm": "deepseek-1214@high", "task": "web-01-exact-payment-status",
+                                                   "scored": True, "solved": True, "cost_billed": 0.40, "flags": []}) + "\n")
+
+
+def refused(fn, words):
+    try:
+        fn()
+    except SystemExit as e:
+        assert words in str(e), str(e)
+        return
+    raise AssertionError(f"accepted; expected: {words}")
+
+
+flow.runner.main = costly
+refused(lambda: flow.price(dec2, log=lambda m: None), "past the $2.00 cap")
+assert not dec2.with_suffix(".price.json").exists()
+refused(lambda: flow.run(dec2, log=lambda m: None), "price the run first")
+refused(lambda: flow.run(dec, run_id="nope", log=lambda m: None, resume=True), "nothing to resume")
+#    Ctrl-C during a run says how to continue it.
+def interrupted(argv):
+    raise KeyboardInterrupt
+flow.runner.main = interrupted
+refused(lambda: flow.run(dec, run_id="r9", log=lambda m: None), "--run-id r9 --resume")
+d = json.loads(dec2.read_text())
+d["plan"]["cap_usd"] = 50.0
+dec2.write_text(json.dumps(d))
+refused(lambda: flow.price(dec2, log=lambda m: None), "edited after it was sealed")
+
+print("price tests: 7 checks passed")

@@ -33,7 +33,15 @@ def write(path: Path, models: list[str], tasks: list[str], cap_usd: float = 5.0,
             "cap_usd": float(cap_usd)}
     doc = {"plan": body, "sealed": {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                     "sha256": _digest(body)}}
-    Path(path).write_text(json.dumps(doc, indent=2) + "\n")
+    path = Path(path)
+    if path.exists():  # an older plan may be replaced; any other file is someone's work
+        try:
+            ours = set(json.loads(path.read_text())) == {"plan", "sealed"}
+        except (ValueError, TypeError):
+            ours = False
+        if not ours:
+            raise SystemExit(f"{path} exists and is not a model-fit plan: give another name with --out")
+    path.write_text(json.dumps(doc, indent=2) + "\n")
     return doc
 
 

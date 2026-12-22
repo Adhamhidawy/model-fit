@@ -74,6 +74,12 @@ model-fit price model-fit.plan.json
 model-fit run --plan model-fit.plan.json
 ```
 
+If a run is interrupted, continue it. Attempts that finished aren't run or paid for again:
+
+```bash
+model-fit run --plan model-fit.plan.json --run-id <run-id> --resume
+```
+
 Show the results again any time:
 
 ```bash
