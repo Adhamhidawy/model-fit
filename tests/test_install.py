@@ -19,7 +19,7 @@ from model_fit import install  # noqa: E402
 res = install.install()
 expect = {
     "claude-code": [".claude/skills/model-fit/SKILL.md"] + [f".claude/commands/model-fit-{c}.md" for c in ("compare", "results", "setup")],
-    "codex": [".codex/skills/model-fit/SKILL.md"] + [f".codex/prompts/model-fit-{c}.md" for c in ("compare", "results", "setup")],
+    "codex": [".codex/skills/model-fit/SKILL.md"] + [f".codex/skills/model-fit-{c}/SKILL.md" for c in ("compare", "results", "setup")],
     "opencode": [".config/opencode/skills/model-fit/SKILL.md"] + [f".config/opencode/commands/model-fit-{c}.md" for c in ("compare", "results", "setup")],
     "agy": [".gemini/config/skills/model-fit/SKILL.md"] + [f".gemini/config/skills/model-fit-{c}/SKILL.md" for c in ("compare", "results", "setup")],
 }
@@ -38,12 +38,24 @@ for p in (Path(x) for paths_ in res.values() for x in paths_):
         k, v = line.split(":", 1)
         assert re.match(r"^[a-z-]+$", k) and (v.strip().startswith('"') or k in ("name", "allowed-tools") or "\n" not in v), (p, line)
 
-# 3. Per-tool differences: Claude commands pre-approve model-fit only; Antigravity's command skills are named and carry
-#    no $ARGUMENTS (it documents no substitution); OpenCode and Codex keep $ARGUMENTS.
+# 3. Per-tool differences: Claude commands pre-approve model-fit only; Codex's and Antigravity's command skills are named
+#    and carry no $ARGUMENTS; OpenCode keeps $ARGUMENTS.
 assert "allowed-tools: Bash(model-fit:*)" in (HOME / ".claude/commands/model-fit-compare.md").read_text()
 ag = (HOME / ".gemini/config/skills/model-fit-compare/SKILL.md").read_text()
 assert ag.startswith("---\nname: model-fit-compare\n") and "$ARGUMENTS" not in ag
+cx = (HOME / ".codex/skills/model-fit-compare/SKILL.md").read_text()
+assert cx == ag
 assert "$ARGUMENTS" in (HOME / ".config/opencode/commands/model-fit-compare.md").read_text()
+
+#    A re-install removes files an earlier version recorded and this one no longer writes (Codex prompts, 2026-12-22).
+stale = HOME / ".codex/prompts/model-fit-setup.md"
+stale.parent.mkdir(parents=True)
+stale.write_text("old")
+rec = json.loads(install.manifest_path().read_text())
+rec["codex"].append(str(stale))
+install.manifest_path().write_text(json.dumps(rec))
+install.install(["codex"])
+assert not stale.exists() and (HOME / ".codex/skills/model-fit/SKILL.md").exists()
 
 # 4. Uninstall removes exactly what was written (a file the user added next to it stays) and empty model-fit folders.
 keep = HOME / ".claude/commands/my-own.md"
@@ -51,4 +63,16 @@ keep.write_text("mine")
 gone = install.uninstall()
 assert sum(len(v) for v in gone.values()) == 16 and keep.exists()
 assert not (HOME / ".gemini/config/skills/model-fit-compare").exists() and not install.manifest_path().exists()
-print("install tests: 4 checks passed")
+
+# 5. The plugin folder in the repository is exactly what the packaged skill and commands generate (no stale copy, no extra
+#    skill). Rebuild with: python3 -I scripts/build_plugin.py
+from model_fit import __version__  # noqa: E402
+REPO = Path(__file__).resolve().parent.parent
+want = install.plugin_files(__version__)
+for rel, text in want.items():
+    assert (REPO / rel).exists() and (REPO / rel).read_text() == text, f"{rel} is stale: run scripts/build_plugin.py"
+have = {p.relative_to(REPO).as_posix() for p in (REPO / "plugin").rglob("*") if p.is_file() and p.name != ".DS_Store"}
+assert have == {r for r in want if r.startswith("plugin/")}, have
+assert all("$ARGUMENTS" not in t for t in want.values())
+assert f'version = "{__version__}"' in (REPO / "pyproject.toml").read_text()
+print("install tests: 5 checks passed")

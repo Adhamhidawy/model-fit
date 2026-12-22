@@ -1,0 +1,18 @@
+{
+  "name": "model-fit",
+  "version": "0.1.0",
+  "description": "Compare coding models on your own repository: each one's solves, cost, time, and tokens. Drives the model-fit command.",
+  "author": {
+    "name": "Adham Khaled"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/Adhamhidawy/model-fit",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "model-fit",
+    "shortDescription": "Compare coding models on your own repository",
+    "longDescription": "Compare coding models on your own repository: each one's solves, cost, time, and tokens. Drives the model-fit command.",
+    "developerName": "Adham Khaled",
+    "category": "Developer Tools"
+  }
+}

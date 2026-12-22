@@ -24,6 +24,15 @@ Before your first command, tell the person in plain words, in four or five short
 
 Then run `model-fit doctor`.
 
+## If the `model-fit` command is missing
+
+This skill only drives the `model-fit` command, so the command has to be installed too. If the shell says it isn't
+found, tell the person, show them this line, and run it only after they say yes (it needs uv: https://docs.astral.sh/uv/):
+
+`uv tool install git+https://github.com/Adhamhidawy/model-fit.git`
+
+If it still isn't found afterwards, ask them to run `uv tool update-shell` and start a new session.
+
 ## Ground rules
 
 - **Keys:** never read, print, or ask for an API key. An OpenRouter key is optional: the person's own tools' models

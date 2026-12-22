@@ -205,9 +205,9 @@ def cmd_install(a):
         print(f"{names[tool]}: installed the model-fit skill and {len(written) - 1} commands")
     print("\nStart a new session in any of them (CLI or desktop app) and type /model-fit-setup, or just ask to use model-fit.")
     print("Tip: a small model at low effort is enough to drive model-fit; the models you compare are set separately.")
-    if install.old_claude_plugin():
-        print("\nYou also have the older Claude Code plugin installed, so the skill would show twice. Remove it with:\n"
-              "  claude plugin uninstall model-fit@model-fit\n  claude plugin marketplace remove model-fit")
+    if "claude-code" in res and install.claude_plugin():
+        print("\nClaude Code also has the model-fit plugin from GitHub, so the skill shows twice there. Keep one: remove this\n"
+              "copy with `model-fit uninstall --tool claude-code`, or the plugin with `claude plugin uninstall model-fit@model-fit`.")
     return 0
 
 
