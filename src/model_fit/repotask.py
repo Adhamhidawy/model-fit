@@ -369,9 +369,9 @@ def probe(task: Path, repo: Path, d: dict, log=print) -> dict | None:
             tried.append({"command": c["now"], "ok": ok, "reference_exit": res["reference"]["exit"],
                           "reference_tests_ran": res["reference"]["tests_ran"], "start_exit": res["start"]["exit"],
                           "start_tests_ran": res["start"]["tests_ran"], "still_with_reference": still})
-            log(f"  probe {i + 1}: {'OK ' if ok else 'no '} ref exit {res['reference']['exit']} (tests ran {res['reference']['tests_ran']}), "
-                f"start exit {res['start']['exit']} (tests ran {res['start']['tests_ran']})"
-                + (f", existing suite with ref {'passes' if still['ok'] else 'fails'}" if still else "") + f" :: {c['now']}")
+            why = ("the tests didn't start" if not res["reference"]["tests_ran"] else "the real fix fails its own tests" if res["reference"]["exit"]
+                   else "the old code passes, so the tests don't show the bug" if not res["start"]["exit"] else "older tests fail with the real fix")
+            log(f"  test command {i + 1}: " + ("works (the old code fails, the real fix passes)" if ok else f"no, {why}"))
             if ok:
                 (task / "probe.json").write_text(json.dumps({"chosen": c, "tried": tried}, indent=2) + "\n")
                 return c
@@ -397,22 +397,22 @@ def _still_group(image, tmp, c, d, log, start_tests=None, changed_tests=None):
     pre_existing, flaky = [], []
     if code != 0 and ran:
         for f in failing:
-            rc, rran, _ = _suite(image, tmp, c["rerun"].replace("{files}", shlex_quote(f)), apply_ref=False)
+            rc, rran, _ = _suite(image, tmp, c["rerun"].replace("{files}", shlex.quote(f)), apply_ref=False)
             (flaky if rc == 0 and rran else pre_existing).append(f)
     if pre_existing:
-        log(f"    pre-existing failures at the start commit, left out of the must-still-pass group: {pre_existing}")
+        log(f"    left out, already failing before the fix: {', '.join(pre_existing)}")
         c = dict(c, still=c["still"] + exclude_flags(d, pre_existing, start_tests), excluded_pre_existing=pre_existing)
     code, ran, failing = _suite(image, tmp, c["still"], apply_ref=True)
     # An old test file the fix rewrote may assert the old behavior; its new version is graded in the hidden group.
     superseded = [f for f in failing if f in (changed_tests or []) and f in (start_tests or [])]
     if code != 0 and ran and superseded:
-        log(f"    old versions of test files the fix rewrote fail with the fix; graded in their new version instead: {superseded}")
+        log(f"    graded in the version the fix wrote: {', '.join(superseded)}")
         c = dict(c, still=orig_still + exclude_flags(d, sorted(set(pre_existing) | set(superseded)), start_tests),
                  superseded_by_fix=superseded)
         code, ran, failing = _suite(image, tmp, c["still"], apply_ref=True)
     rescued = []
     if code != 0 and ran and failing:
-        rescued = [f for f in failing if _suite(image, tmp, c["rerun"].replace("{files}", shlex_quote(f)), apply_ref=True)[0] == 0]
+        rescued = [f for f in failing if _suite(image, tmp, c["rerun"].replace("{files}", shlex.quote(f)), apply_ref=True)[0] == 0]
     ok = ran and (code == 0 or (failing and len(rescued) == len(failing)))
     return {"ok": bool(ok), "exit": code, "tests_ran": ran, "pre_existing_excluded": pre_existing,
             "superseded_by_fix": c.get("superseded_by_fix", []),

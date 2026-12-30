@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import plan  # noqa: E402
 
 p = plan.project({"deepseek-1214@high": 0.02, "opus-5.5@high": 0.10, "claude-code.claude-haiku-5-5@low": None}, n_tasks=5, attempts=3)

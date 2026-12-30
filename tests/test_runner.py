@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 TMP = Path(tempfile.mkdtemp(prefix="model-fit-test-runner-"))
 os.environ["MODEL_FIT_HOME"] = str(TMP / "home")
 os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-fake-test-key-0000"
@@ -203,5 +204,31 @@ assert calls["n"] == 1, calls
 (TMP / "jobs" / "0001-a").mkdir(parents=True)
 assert runner.fresh(TMP / "jobs" / "0001-a").name == "0001-a-try2" and runner.fresh(TMP / "jobs" / "0002-a").name == "0002-a"
 
+# 14. Resuming after a stop for errors: what failed is tried again, and the old errors don't stop the run a second time.
+#     First session: 10 attempts, all fail to run -> stopped. Second session: they work -> the run finishes.
+bad = lambda e, run_id, out: {"arm": e["arm"], "task": e["task"], "attempt": e["attempt"], "seq": e["seq"], "scored": False, "solved": False,
+                              "class": "infra_error", "cost_billed": None, "flags": []}
+ten = ["--arms", "arm-a", "--tasks", "web-01-exact-payment-status", "--tasks-root", str(PACK), "--high-end", "arm-a=1.0", "--attempts", "12", "--concurrency", "1"]
+runner.run_one = bad
+STATE.update(key_before=0.0, key_after=0.0)
+fin = runner.main(["x", "--run-id", "t14", "--out", str(TMP / "t14"), "--cap", "500"] + ten)
+assert fin["stopped"] and "could not run" in (TMP / "t14" / "stops.jsonl").read_text(), fin
+runner.run_one = fake_factory([{}])
+fin = runner.main(["x", "--run-id", "t14", "--out", str(TMP / "t14"), "--cap", "500", "--resume"] + ten)
+assert len(rows("t14", "results.jsonl")) == 12 and not fin["stopped"], fin
+
+# 15. A task that can't be installed on this Mac stops the run before any attempt, and says which and why.
+own = TMP / "home-arms"
+runner.is_host_arm, real = (lambda arm: True), runner.is_host_arm
+runner.hostrun.check_installs = lambda tasks, run_id: {tasks[0].name: "pnpm said no"}
+calls = {"n": 0}
+runner.run_one = counting
+try:
+    runner.main(["x", "--run-id", "t15", "--out", str(TMP / "t15"), "--cap", "0"] + one)
+    raise AssertionError("a broken install was accepted")
+except SystemExit as ex:
+    assert "No attempt was started" in str(ex) and "pnpm said no" in str(ex) and calls["n"] == 0 and not (TMP / "t15").exists(), ex
+runner.is_host_arm = real
+
 shutil.rmtree(TMP, ignore_errors=True)
-print("runner tests: 13 scenarios passed")
+print("runner tests: 15 scenarios passed")

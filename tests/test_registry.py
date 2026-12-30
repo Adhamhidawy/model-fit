@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 os.environ["MODEL_FIT_DETECTED"] = str(Path(__file__).resolve().parent / "fixtures" / "detected.json")  # no real tool calls
 os.environ["MODEL_FIT_HOME"] = tempfile.mkdtemp(prefix="mf-reg-")
 # A user-level row with a candidate level that no probe has checked yet (rows in MODEL_FIT_HOME/models.json win).
@@ -29,7 +30,7 @@ def refused(arm, words):
 # 1. Valid arms of each kind.
 assert registry.resolve("deepseek-1214@high")["provider"] == "deepseek"
 assert registry.resolve("claude-code.claude-haiku-5-5@low")["kind"] == "host"
-assert registry.resolve("or.qwen/qwen3.8-flash-next@default")["effort"] is None
+assert registry.resolve("or.qwen/qwen3.8-flash-next@default")["effort"] is None  # no list to check it against: default only
 
 # 2. Refusals: an unlisted level, a candidate level not yet checked, a floating alias, an unknown model, and a
 #    non-default effort on an uncurated model.
@@ -37,8 +38,8 @@ refused("deepseek-1214@low", ["not listed", "allowed: high, max"])
 refused("new-model@high", ["not yet checked", "probe-efforts"])
 refused("or.openai/gpt-latest@default", ["floating"])
 refused("deepseek-latest@high", ["floating"])
-refused("nosuch@high", ["not in the curated list"])
-refused("or.qwen/qwen3.8-flash-next@high", ["default effort"])
+refused("nosuch@high", ["no model named", "or.<id>@<effort>"])
+refused("or.qwen/qwen3.8-flash-next@high", ["not listed", "allowed: default"])
 refused("codex.gpt-6-luna@ultra", ["not listed"])
 refused("agy.gemini-4-neon-high@default", ["not installed"])
 refused("claude-code.claude-sonnet-9@low", ["lists no model"])

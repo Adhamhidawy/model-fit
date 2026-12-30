@@ -83,11 +83,10 @@ def gate(task: Path, attempts: int = 3, concurrency: int = 3, log=print) -> dict
     record["admitted"] = not problems
     record["problems"] = problems
     (task / "gate.json").write_text(json.dumps(record, indent=2) + "\n")
-    log(f"{'ADMITTED' if not problems else 'DROPPED '} {task.name}")
-    log(f"   starting code: {record['start']}")
-    log(f"   reference x{attempts}: {record['reference']}")
-    for w in record["wrong"]:
-        log(f"   near-miss {w['name']}: {w['class']}  caught by: {w['caught_by'] or '-'}")
+    good = sum(c == "solved" for c in record["reference"])
+    caught = sum(w["class"] in {"failed", "broke_something"} for w in record["wrong"])
+    log(f"{'ADMITTED' if not problems else 'DROPPED '} {task.name}"
+        + (f": the old code fails, the real fix passes {good} of {attempts}" + (f", {caught} wrong fixes caught" if caught else "") if not problems else ""))
     for p in problems:
         log(f"   problem: {p}")
     return record

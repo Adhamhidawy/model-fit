@@ -24,9 +24,12 @@ def task_ok(task: Path) -> str | None:
     return None
 
 
-def init(out: Path, models: list[str], tasks_root: Path, tasks: list[str], cap_usd=5.0, attempts=3) -> dict:
-    for arm in models:
-        registry.resolve(arm)  # refusals: unlisted effort, aliases, unknown models
+def init(out: Path, models: list[str], tasks_root: Path, tasks: list[str], cap_usd=None, attempts=3) -> dict:
+    paid = [arm for arm in models if registry.resolve(arm)["kind"] == "openrouter"]  # refuses unlisted efforts and aliases
+    if paid and cap_usd is None:
+        raise SystemExit(f"give --cap, a hard dollar cap for the whole run: {', '.join(paid)} is billed to your OpenRouter key")
+    if not paid:
+        cap_usd = None  # nothing is billed per call, so a cap would stop nothing
     tasks_root = Path(tasks_root).resolve()
     bad = {t: why for t in tasks for why in [task_ok(tasks_root / t)] if why}
     if bad:
@@ -42,6 +45,9 @@ def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict
     d = decision.read(decision_path)
     arms = list(d["models"])
     paid = [a for a in arms if registry.resolve(a)["kind"] == "openrouter"]
+    if not paid:
+        log("Nothing to price: every model runs on your own plans.\n" + "\n".join(own_plan_lines(d)))
+        return {"decision_sha256": _decision_hash(decision_path), "projection": None}
     task = smoke_task or d["tasks"][0]
     costs = {a: None for a in arms if a not in paid}
     if paid:
@@ -63,10 +69,25 @@ def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict
     proj = plan.project(costs, n_tasks=len(d["tasks"]), attempts=d["attempts"])
     rec = {"decision_sha256": _decision_hash(decision_path), "smoke_task": task, "smoke_cost": costs, "projection": proj,
            "high_end": plan.high_end(costs), "priced_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    log(plan.describe(proj))
+    log("\n".join([plan.describe(proj), *own_plan_lines(d)]))
     plan.check_cap(proj, d["cap_usd"])
     Path(decision_path).with_suffix(".price.json").write_text(json.dumps(rec, indent=2) + "\n")
     return rec
+
+
+def own_plan_lines(d: dict) -> list:
+    """What a run will use of the person's own plans, and which tools run without a sandbox."""
+    n, out = len(d["tasks"]) * d["attempts"], []
+    arms = {a: registry.resolve(a) for a in d["models"]}
+    for tool, name in registry.TOOL_NAMES.items():
+        mine = [a for a, s in arms.items() if s.get("harness") == tool]
+        if mine:
+            out.append(f"  {name}: {n * len(mine)} attempts on your plan ({', '.join(registry.label(a).rsplit(' (', 1)[0] for a in mine)})")
+    if any(s.get("harness") == "opencode" for s in arms.values()):
+        out.append("  Note: OpenCode has no sandbox. Rules block plain reads outside the task and downloads, but not every way around them.")
+    if any(s.get("harness") == "agy" for s in arms.values()):
+        out.append("  Note: Antigravity's web search can't be turned off, and your own Antigravity rules and skills still load.")
+    return out
 
 
 def smoke_limit(cap_usd: float, n_paid: int = 1) -> float:
@@ -115,26 +136,30 @@ def pins_for(arms, manifest) -> dict:
 
 def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=print, resume: bool = False) -> dict:
     d = decision.read(plan_path)
-    pr_path = Path(plan_path).with_suffix(".price.json")
-    if not pr_path.exists():
-        raise SystemExit("price the run first (model-fit price): the projection must be inside the cap")
-    pr = json.loads(pr_path.read_text())
-    if pr["decision_sha256"] != _decision_hash(plan_path):
-        raise SystemExit("the price was made for a different plan file: price again")
     arms = list(d["models"])
+    pr_path = Path(plan_path).with_suffix(".price.json")
+    if all(registry.resolve(a)["kind"] == "host" for a in arms):  # nothing is billed per call: no price, no cap
+        pr, cap, limit = {"high_end": {}}, 0.0, runner.DEFAULT_ATTEMPT_COST_LIMIT
+    else:
+        if not pr_path.exists():
+            raise SystemExit("price the run first (model-fit price): the projection must be inside the cap")
+        pr = json.loads(pr_path.read_text())
+        if pr["decision_sha256"] != _decision_hash(plan_path):
+            raise SystemExit("the price was made for a different plan file: price again")
+        cap, limit = d["cap_usd"], attempt_limit(pr["high_end"], d["cap_usd"], pr["projection"]["total"])
     run_id = run_id or datetime.now(timezone.utc).strftime("run-%Y%m%d-%H%M%S")
     out = paths.runs_dir() / run_id
     if resume and not (out / "manifest.json").exists():
         raise SystemExit(f"nothing to resume: no run at {out}")
     argv = (["run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(d["tasks"]),
-                 "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(d["cap_usd"]),
+                 "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(cap),
                  "--high-end", ",".join(f"{a}={pr['high_end'].get(a, 0.5)}" for a in arms),
-                 "--attempt-cost-limit", str(attempt_limit(pr["high_end"], d["cap_usd"], pr["projection"]["total"])),
+                 "--attempt-cost-limit", str(limit),
                  "--concurrency", str(concurrency)] + (["--resume"] if resume else []))
     try:
         runner.main(argv)
     except KeyboardInterrupt:
-        raise SystemExit(f"\nStopped. Finished attempts are saved in {out}. Continue without paying for them again:\n"
+        raise SystemExit(f"\nStopped. Finished attempts are saved in {out}. Continue without running them again:\n"
                          f"  model-fit run --plan {plan_path} --run-id {run_id} --resume")
     manifest = json.loads((out / "manifest.json").read_text())
     task_hash = hashlib.sha256(json.dumps(manifest["tasks"], sort_keys=True).encode()).hexdigest()[:16]
@@ -144,5 +169,5 @@ def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=pr
               "fingerprint": results.fingerprint(pins, task_hash)})
     (out / "results.json").write_text(json.dumps(r, indent=2) + "\n")
     from . import review
-    log(results.render(r, review.lines(r)))
+    log(results.render(r, review.lines(r, details=False)))
     return r

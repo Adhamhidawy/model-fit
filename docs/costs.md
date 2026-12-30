@@ -8,17 +8,17 @@ In my runs, one DeepSeek V4.1 Flash 1214 attempt cost from $0.0066 (a demo task,
 
 ## Your own tools
 
-Claude Code, Codex, OpenCode, and Antigravity have no per-attempt bill: they use your plan's allowance. The price step tells you how many attempts will run on each of your tools before you say yes.
+Claude Code, Codex, OpenCode, and Antigravity have no per-attempt bill: they use your plan's allowance. They need no cap and no price step. When you write the plan, model-fit tells you how many attempts will run on each of your tools.
 
-After the run, model-fit shows an estimated cost: the tokens each tool reported, priced at the vendor's official API list price from a dated sheet (`src/model_fit/data/prices/official-2026-12-21.json`, with the source page for each vendor). It's always marked as an estimate, because your plan bills differently.
+After the run, model-fit shows an estimated cost: the tokens each tool reported, priced at the public API list price. Prices come live from [models.dev](https://models.dev), the list OpenCode itself uses, so new models have one too. Each run keeps the prices it started with. With no network, model-fit uses a sheet I checked against the vendors' own pages (`src/model_fit/data/prices/official-2026-12-21.json`); on 2026-12-30 all 13 models on it had the same price on models.dev. It's always marked as an estimate, because your plan bills differently.
 
 - Claude Code: input, cache writes (5-minute and 1-hour priced separately), cache reads, and output. Haiku 5.5's higher price for prompts over 100,000 tokens isn't applied, because the tool reports request sizes for its last request only.
 - Codex: input, cached input, and output. The higher rate above 272,000 input tokens in one request isn't applied, because Codex reports usage per turn.
 - Antigravity: new input, cache reads, and output (checked against its per-step usage).
-- OpenCode: OpenCode's own reported cost. That's a real charge on its pay-per-token models, your allowance on OpenCode Go, and "free" for its free models.
+- OpenCode: new input, cache reads and writes, output, and reasoning. If OpenCode reports a real charge, that's used instead. It reports $0 for models your OpenCode Go plan covers, so those get an estimate. Only its free models, and models running on your own Mac, show "free".
 
 A model with no published price gets no estimate, and the results say why. If a tool is stopped at the time limit before it reports its tokens, the results say how many attempts the cost leaves out.
 
 ## The chat
 
-The chat's own model (DeepSeek V4.1 Flash 1214) stops at 50 cents per chat by default. A typical chat costs a few cents.
+The chat's own model (DeepSeek V4.1 Flash 1214, or the newest DeepSeek Flash once OpenRouter drops that one) stops at 50 cents per chat by default. A typical chat costs a few cents.

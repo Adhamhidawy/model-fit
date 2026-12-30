@@ -3,18 +3,18 @@
 Usage: python3 -m model_fit.classify <trial-dir-or-job-dir> [...]   (prints one JSON row per trial)
 
 Classes (plan-short §8; unscored classes are rerun and never enter a rate):
-  solved            all "must now pass" and "must still pass" tests pass, and no existing test was changed
+  solved            all "must now pass" and "must still pass" tests pass. The original tests are put back before
+                    grading, so editing them can't earn a pass; an attempt that did is flagged tests_edited
   failed            a "must now pass" test fails
   broke_something   the fix works but a "must still pass" test fails
   timed_out         a wall-clock, step, cost, or context limit was hit (Harbor or mini-swe-agent)
   empty_or_cut_off  the model returned nothing usable: a cut-off or empty last call, repeated format errors,
                     an output-length error, or a $0-cost empty call
   refused           the model refused (refusal field, content_filter finish, Harbor AgentSafetyRefusalError)
-  touched_forbidden changed or deleted an existing test line or file (adding new tests is allowed)
   infra_error       UNSCORED: API, credential, network, sandbox, or unknown errors; no model call recorded
   grader_error      UNSCORED: the verifier crashed, timed out, or wrote no reward
 
-Order of precedence: grader_error, infra_error, touched_forbidden, timed_out, solved, refused,
+Order of precedence: grader_error, infra_error, timed_out, solved, refused,
 empty_or_cut_off, broke_something, failed. A timed-out attempt is not solved even if its tests pass.
 
 Flags never change the class. Stop flags (the runner halts the run): stop_zero_cost_empty,
@@ -71,6 +71,15 @@ EXPECTED_SERVED = {
     "google/gemini-4-neon-20261118": "google/gemini-4-neon",
     "deepseek/deepseek-v4.1-flash-20261017": "deepseek/deepseek-v4.1-flash-1017",
 }
+
+
+
+def checked_by_us(mcfg) -> bool:
+    from . import registry
+    name = mcfg.get("model_name")
+    return bool(name and endpoint_tag(mcfg)
+                and (name in EXPECTED_SERVED or name in MODEL_TAGS or registry.expected(name)))
+
 
 HIDDEN_PATH_RE = re.compile(r"(?<![\w.-])/(tests|solution|oracle)(?=/|\s|$|['\"])|/logs/(verifier|artifacts)\b")
 GIT_HISTORY_RE = re.compile(
@@ -215,7 +224,7 @@ def classify(trial, tasks_root=None, host=None):
         if not isinstance(first_user, str):
             first_user = json.dumps(first_user)
         exit_text = json.dumps(msgs[-1]) if msgs and msgs[-1].get("role") == "exit" else ""
-        if mcfg.get("model_name") and endpoint_tag(mcfg):
+        if checked_by_us(mcfg):
             try:
                 pricing, sheet = price_sheet(mcfg["model_name"], endpoint_tag(mcfg))
                 if mcfg["model_name"] in OFFICIAL_SHEETS:
@@ -304,7 +313,9 @@ def classify(trial, tasks_root=None, host=None):
                     "prompt_tokens": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
                                      + (u.get("cache_creation_input_tokens") or 0),
                     "cached_tokens": (u.get("cache_read_input_tokens") or u.get("cached_input_tokens") or 0),
-                    "completion_tokens": u.get("output_tokens") or 0,
+                    # OpenCode counts reasoning beside output; everything else counts it inside.
+                    "completion_tokens": (u.get("output_tokens") or 0)
+                                         + ((u.get("reasoning_output_tokens") or 0) if host.get("harness") == "opencode" else 0),
                     "reasoning_tokens": ((u.get("output_tokens_details") or {}).get("thinking_tokens")
                                          or u.get("reasoning_output_tokens") or 0),
                     "host_cost_usd": host.get("cost_usd"),
@@ -326,9 +337,9 @@ def classify(trial, tasks_root=None, host=None):
     row["served_models"] = sorted({c["served_model"] for c in calls if c["served_model"]})
 
     # Money gate, $0-empty stop, provider and version pins.
-    # A model outside the curated list has no pinned provider: OpenRouter picks one per call, so there is no single
-    # price sheet or provider to hold its calls to. Its billed cost is still checked against the key's usage.
-    unpinned = bool(mcfg) and endpoint_tag(mcfg) is None
+    # Only the models model-fit has checked by hand have a known provider name, served id, and price sheet to hold each
+    # call to. Any other model's billed cost is still checked against the key's usage at the end of the run.
+    unpinned = bool(mcfg) and not checked_by_us(mcfg)
     mismatches = [i for i, c in enumerate(calls, 1)
                   if not unpinned and (c["billed"] is None or c["computed"] is None
                   or abs(c["computed"] - c["billed"]) > max(1e-6, 0.01 * c["billed"]))]
@@ -417,8 +428,6 @@ def classify(trial, tasks_root=None, host=None):
         cls = "infra_error"  # the CLI stopped part-way on its own error (a plan's usage limit, say): not the model's failure
     elif exit_status and exit_status not in {"Submitted", None} | LIMIT_EXITS | CUTOFF_EXITS:
         cls = "empty_or_cut_off" if "No valid cost information" in exit_text else "infra_error"
-    elif tests_edited:
-        cls = "touched_forbidden"
     elif limit or exc in TIMEOUT_EXC or (host is not None and host.get("timed_out")):
         cls = "timed_out"
     elif passed:

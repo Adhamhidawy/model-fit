@@ -31,7 +31,7 @@ Prefer to do it yourself? See [Install](#install).
 1. **Pick your models.** Any mix of the models in your own tools (your Claude Code, Codex, OpenCode, or Antigravity login) and models on [OpenRouter](https://openrouter.ai).
 2. **Pick your tasks.** model-fit reads your repository's history and suggests recent commits that changed both code and tests. Each one becomes a task: the code as it was before the fix, a short description of the bug, and the fix's tests kept hidden.
 3. **Check the tests first.** Before any model runs, model-fit makes sure the old code fails those tests and the real fix passes them, so a task can't be broken from the start.
-4. **See the price.** One short trial run per paid model, then an estimate against your spending cap. Nothing big runs until you say yes.
+4. **See the price.** For models billed to your OpenRouter key: one short trial run each, then an estimate against your spending cap. Your own tools' models use your plans, so there's nothing to price. Nothing big runs until you say yes.
 5. **Run and read.** Every attempt runs in its own clean copy of the code and is graded in a Docker container. You get the results table.
 
 **Where your code goes:** to the companies behind the models you pick, the same as when you code with those models. Each attempt sends them parts of your repository. OpenRouter models get it through OpenRouter. Pick only models you're allowed to share the code with. model-fit itself collects nothing.
@@ -43,67 +43,47 @@ There's also a 10-task demo pack built in. It's a quick way to see how model-fit
 A real run on [pathe](https://github.com/unjs/pathe), an open-source path library, comparing Claude Opus 5.5 at high effort with DeepSeek V4.1 Flash 1214 at max effort, 2 tasks and 1 attempt each:
 
 ```
-Results for run run-20261221-135825 (2026-12-21)
-2 tasks, 1 attempt per task, 2 models
+pathe: 2 tasks, 1 attempt each
 
-  model               solved   cost      per solve   median time   calls
-  opus-5.5@high       1 of 2   $0.5014   $0.5014     1.5 min       19
-  deepseek-1214@max   2 of 2   $0.0725   $0.0363     3.7 min       67
+  model                                        solved   cost    per solve   time
+  Opus 5.5, high (OpenRouter)                  1 of 2   $0.50   $0.50       1.5 min
+  DeepSeek V4.1 Flash 1214, max (OpenRouter)   2 of 2   $0.07   $0.04       3.7 min
 
-Tokens
-  model               input    cached   output   reasoning
-  opus-5.5@high       260.7k   220.9k   12.9k    4.8k
-  deepseek-1214@max   3.30M    3.21M    81.6k    65.8k
+With 2 attempts per model, any gap here could be luck. More tasks or attempts would show more.
 
-Per task
-  task             opus-5.5@high   deepseek-1214@max
-  pathe-14928279   solved          solved
-  pathe-b52fcacc   failed          solved
+Tasks where they differed
+  task             Opus 5.5, high (OpenRouter)   DeepSeek V4.1 Flash 1214, max (OpenRouter)
+  pathe-b52fcacc   failed                        solved
 
-With 2 attempts per model, a gap under 99 points in solve rate could be luck.
+A broken test can cause a gap like this. To check that task's tests: model-fit review run-20261221-135825 --open
 
-OpenRouter spend matched the change in your key's usage.
-
-Review: 0 of 2 tasks reviewed; the 1 task where the models disagreed was not: pathe-b52fcacc.
-  Review them with: model-fit review run-20261221-135825
+More: model-fit results run-20261221-135825 --details
 ```
 
 A few things to notice:
 
 - Opus failed one task: 2 of its 379 tests failed, both about how a Windows network path should come out. DeepSeek passed it.
-- The luck line is why that one task doesn't prove much. With so few attempts, a gap has to be huge before it's more than chance. More tasks and attempts shrink that bar: 20 tasks at 3 attempts each bring it down to about 18 points.
-- The last line points at the task where the models disagreed. A broken test there could hand one model a fake win, so you can look it over on a local review page.
-- Cost per solve counts every attempt, so Opus's $0.5014 includes the attempt it failed. For your own subscription tools, model-fit shows an estimate at the vendor's list price, since your plan bills differently.
+- The line under the table is why that one task doesn't prove much. With so few attempts, a gap has to be huge before it's more than chance. More tasks and attempts shrink that bar: 20 tasks at 3 attempts each bring it down to about 18 points.
+- It shows the task where the models differed. A broken test there could hand one model a fake win, so you can look it over on a local review page.
+- Cost per solve counts every attempt, so Opus's $0.50 includes the attempt it failed. For your own subscription tools, model-fit shows an estimate at public list prices, since your plan bills differently.
+- `--details` adds the exact model names, tokens, every task, and anything worth checking.
 
 <details>
 <summary>The same two models on the demo pack</summary>
 
 ```
-Results for run run-20261221-134327 (2026-12-21)
-2 tasks, 1 attempt per task, 2 models
+demo pack: 2 tasks, 1 attempt each
 
-  model               solved   cost      per solve   median time   calls
-  opus-5.5@high       2 of 2   $0.4313   $0.2156     55 s          18
-  deepseek-1214@max   2 of 2   $0.0230   $0.0115     65 s          27
+  model                                        solved   cost    per solve   time
+  Opus 5.5, high (OpenRouter)                  2 of 2   $0.43   $0.22       55 s
+  DeepSeek V4.1 Flash 1214, max (OpenRouter)   2 of 2   $0.02   $0.01       65 s
 
-Tokens
-  model               input    cached   output   reasoning
-  opus-5.5@high       256.2k   214.4k   9.0k     1.0k
-  deepseek-1214@max   546.7k   494.3k   22.8k    13.7k
+Every model solved every task, so this run can't tell them apart on quality.
 
-Per task
-  task                      opus-5.5@high   deepseek-1214@max
-  web-02-yearly-numbering   solved          solved
-  web-04-overdue-fields     solved          solved
-
-With 2 attempts per model, a gap under 99 points in solve rate could be luck.
-
-OpenRouter spend matched the change in your key's usage.
-
-Review: the 2 tasks come from a model-fit pack, approved with the pack.
+More: model-fit results run-20261221-134327 --details
 ```
 
-Both solved both tasks, and DeepSeek cost about 19 times less per solve.
+Both solved both tasks, and DeepSeek cost about 19 times less ($0.0230 against $0.4313).
 
 </details>
 
@@ -206,7 +186,9 @@ Start a new session in your tool, in the terminal or the desktop app, and type:
 
 It explains what model-fit does, checks your setup, and lists every model you can compare. From there, `model-fit-compare` walks you through a comparison, and `model-fit-results` shows a run's results again. You can also ask in your own words: "use model-fit to compare two models on my repo".
 
-You pick the models, the tasks, the number of attempts, and the spending cap. The tool is told to ask you before pricing and before running. In Claude Code, only model-fit's free, read-only commands run without a permission prompt.
+The model lists are live: your tools report their own models, and OpenRouter's newest come from its public list. If your Claude Code, Codex, or Antigravity is too old to know its maker's newest model, model-fit tells you to update it.
+
+You pick the models, the tasks, the number of attempts, and the spending cap (only needed for OpenRouter models). The tool is told to ask you before pricing and before running. In Claude Code, only model-fit's free, read-only commands run without a permission prompt.
 
 model-fit needs Docker and its own folder, so if your tool runs commands in a sandbox (Codex and Antigravity do), let model-fit's commands run outside it. [Setups](docs/setups.md#driving-model-fit-from-each-tool) has the details for each tool.
 

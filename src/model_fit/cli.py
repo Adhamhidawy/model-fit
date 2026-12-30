@@ -81,6 +81,9 @@ def cmd_doctor(a):
         if v.get("installed"):
             add("OK" if v["models"] else "WARN", f"{names[tool]}: {len(v['models'])} models you can compare",
                 "" if v["models"] else (v.get("error") or "sign in to it, then run `model-fit doctor` again"))
+            old = detect.outdated(tool, v)
+            if old:
+                add("WARN", f"{names[tool]} may be out of date", old)
     key, src = keys.get_key()
     if not key:
         add("WARN", "No OpenRouter key: your own tools' models work without one",
@@ -121,8 +124,6 @@ def cmd_run(a):
         return 0 if r.get("reconciled") is not False else 1
     if not a.arms:
         raise SystemExit("give --plan with a sealed plan file (write one with model-fit init), or --models")
-    if a.cap is None:
-        raise SystemExit("give --cap (a hard dollar cap for the whole run)")
     tasks_root = Path(a.tasks_dir).resolve() if a.tasks_dir else paths.packs_dir() / a.pack
     if not tasks_root.is_dir():
         raise SystemExit(f"no task folder {tasks_root}")
@@ -130,6 +131,10 @@ def cmd_run(a):
     tasks = all_tasks if a.tasks == "all" else [t if t in all_tasks else next((x for x in all_tasks if x.startswith(t + "-")), t)
                                                   for t in a.tasks.split(",")]
     arms = a.arms.split(",")
+    if a.cap is None:
+        if not all(runner.is_host_arm(arm) for arm in arms):
+            raise SystemExit("give --cap (a hard dollar cap for the whole run)")
+        a.cap = 0.0  # every model runs on the person's own plans: nothing is billed per call
     run_id = a.run_id or datetime.now(timezone.utc).strftime("run-%Y%m%d-%H%M%S")
     out = paths.runs_dir() / run_id
     argv = ["model-fit run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(tasks),
@@ -139,10 +144,9 @@ def cmd_run(a):
     if a.resume:
         argv.append("--resume")
     final = runner.main(argv)
-    print(f"Run folder: {out}")
     from . import results, review
     r = results.build(out)
-    print(results.render(r, review.lines(r)))
+    print(results.render(r, review.lines(r, details=False)))
     return 0 if final.get("reconciled_with_key_usage") is not False and not final.get("stopped") else 1
 
 
@@ -152,7 +156,7 @@ def cmd_results(a):
     if not (d / "manifest.json").exists():
         raise SystemExit(f"no run at {d}")
     r = results.build(d)
-    print(json.dumps(r, indent=2) if a.json else results.render(r, review.lines(r)))
+    print(json.dumps(r, indent=2) if a.json else results.render(r, review.lines(r, details=a.details), details=a.details))
     return 0
 
 
@@ -187,9 +191,13 @@ def cmd_init(a):
         raise SystemExit(f"no task folder {root}")
     tasks = sorted(t.name for t in root.iterdir() if (t / "task.toml").exists()) if a.tasks == "all" else a.tasks.split(",")
     models = [m.strip() for m in a.models.split(",") if m.strip()]
-    flow.init(Path(a.out), models, root, tasks, cap_usd=a.cap, attempts=a.attempts)
+    doc = flow.init(Path(a.out), models, root, tasks, cap_usd=a.cap, attempts=a.attempts)
+    cap = doc["plan"]["cap_usd"]
     print(f"Plan sealed: {a.out} ({len(models)} model{'s' * (len(models) != 1)}, {len(tasks)} task{'s' * (len(tasks) != 1)}, "
-          f"{a.attempts} attempt{'s' * (a.attempts != 1)} each, cap ${a.cap:.2f})")
+          f"{a.attempts} attempt{'s' * (a.attempts != 1)} each, " + (f"cap ${cap:.2f})" if cap is not None else "all on your own plans, so no cap is needed)"))
+    if cap is None:
+        print("\n".join(flow.own_plan_lines(doc["plan"])))
+        print(f"Nothing to price. Next: model-fit run --plan {a.out}")
     return 0
 
 
@@ -269,35 +277,51 @@ def cmd_text(a):
     return 0
 
 
+def _openrouter_table(models: list) -> list:
+    from .results import table
+    return table(["name", "released", "$ in / out per 1M tokens", "efforts"],
+                 [[f"or.{m['id']}", m["released"], f"{m['input']:.2f} / {m['output']:.2f}" if m["output"] else "free",
+                   ", ".join(reversed(m["efforts"])) or "default"] for m in models])
+
+
 def cmd_models(a):
-    from . import prices, registry
-    t = registry.table()
-    print("OpenRouter models (mini-swe-agent in Docker, needs an OpenRouter key). Name: <key>@<effort>")
-    for r in t["openrouter"]:
-        try:
-            pin, pout, _ = prices.per_million(prices.endpoint(r["price_id"], r["provider"]) or {}) if a.prices else (None, None, None)
-        except SystemExit:
-            pin = pout = None
-        price = f"${pin:.2f}/${pout:.2f} per M" if pin is not None else ""
-        eff = ", ".join(r["efforts"]) or f"none checked yet (candidates: {', '.join(r.get('candidate_efforts') or [])})"
-        print(f"  {r['key']:20} {r['label']:24} {r['tier']:6} {price:22} efforts: {eff}"
-              + (f"  [checked {r['checked']}]" if r.get("checked") else ""))
-    from . import detect, keys
+    from collections import Counter
+
+    from . import catalog, detect, registry
+    word = (a.search or "").lower()
     d = detect.detect(refresh=a.refresh)
-    names = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
+    book = catalog.load("openrouter", refresh=a.refresh)
+    print("A model's full name is <name>@<effort>, for example claude-code.claude-haiku-5-5@low. @default leaves the effort to the model.")
     for tool in detect.TOOLS:
         v = d.get(tool) or {}
-        if not v.get("installed"):
-            print(f"{names[tool]}: not installed")
+        found = [m for m in v.get("models", []) if word in f"{tool}.{m['id']}".lower()]
+        if not v.get("installed") or (word and not found):
             continue
-        how = "@<variant> or @default" if tool == "opencode" else ("@default (the id carries the effort)" if tool == "agy" else "@<effort>")
-        print(f"{names[tool]}, under your own login. Name: {tool}.<model>{how}" + (f"  [{v['error']}]" if v.get("error") else ""))
-        for mdl in v["models"]:
-            eff = "" if mdl["efforts"] == ["default"] else f"  efforts: {', '.join(mdl['efforts'])}"
-            print(f"  {tool}.{mdl['id']}{eff}")
+        shared = Counter(", ".join(m["efforts"]) for m in found).most_common(1)[0][0] if found else ""
+        note = ("add @default, or @<variant> such as @high" if tool == "opencode" else "add @default (the name already says the effort)" if tool == "agy"
+                else f"efforts: {shared}")
+        print(f"\n{registry.TOOL_NAMES[tool]}, on your own plan ({note})" + (f"  [{v['error']}]" if v.get("error") else ""))
+        for m in found:
+            eff = ", ".join(m["efforts"])
+            print(f"  {tool}.{m['id']}" + ("" if eff == shared or tool in ("opencode", "agy") else f"   (only @{eff})"))
+        old = detect.outdated(tool, v)
+        if old:
+            print(f"  NOTE: {old}")
+    if book["data"] is None:
+        print("\nOpenRouter: its model list couldn't be reached. Check the network and try again.")
+        return 0
+    if word:
+        found = [m for m in book["data"].values() if m["coding"] and not m["id"].startswith("~") and not m["id"].endswith(":batch") and word in f"or.{m['id']} {m['name']}".lower()]
+        print(f"\nOpenRouter, billed to your OpenRouter key: {len(found)} matching")
+        print("\n".join(_openrouter_table(sorted(found, key=lambda m: m["released"], reverse=True))) if found else "  none")
+    else:
+        print(f"\nOpenRouter, billed to your OpenRouter key (the newest of each family; OpenRouter's list on {book['fetched']})")
+        print("\n".join(_openrouter_table(catalog.recent())))
+        print(f"  {len(book['data'])} in all. Search every list with: model-fit models <word>, for example: model-fit models qwen")
+    if not book["live"]:
+        print(f"  NOTE: OpenRouter couldn't be reached, so this is its list from {book['fetched']}.")
     if keys.get_key()[0] is None:
-        print("(The OpenRouter models above need an OpenRouter key: model-fit auth. Your own tools' models do not.)")
-    print("Any other OpenRouter model: or.<id>@default (paste an id or its openrouter.ai page URL).")
+        print("  These need an OpenRouter key: model-fit auth. Your own tools' models don't.")
     return 0
 
 
@@ -344,17 +368,14 @@ def cmd_build(a):
         if not a.no_probe:
             chosen = repotask.probe(task, repo, d, log=lambda m: print(m, file=sys.stderr))
             if chosen is None:
-                print(f"  {task.name}: no candidate command passed the probe (see probe.json)", file=sys.stderr)
+                print(f"  {task.name}: no test command works here, so this commit can't be a task (see probe.json)", file=sys.stderr)
                 failed += 1
                 continue
             runnable = [l for l in (task / "tests" / "hidden_tests.txt").read_text().splitlines() if repotask.RUNNABLE.search(l)]
             repotask.write_commands(task, chosen, runnable)
-            print(f"  chosen: {chosen['now']}", file=sys.stderr)
-            if chosen.get("excluded_pre_existing"):
-                print(f"  left out of the must-still-pass group (failing before the change): {chosen['excluded_pre_existing']}", file=sys.stderr)
         s = seal_mod.check(task)
         (task / "seal.json").write_text(json.dumps(s, indent=2) + "\n")
-        print(f"  seal: {'sealed' if s['sealed'] else 'NOT SEALED: ' + '; '.join(s['problems'].values())}", file=sys.stderr)
+        print("  sealed: no git history, tests, or fix in the model's copy" if s["sealed"] else "  NOT SEALED: " + "; ".join(s["problems"].values()), file=sys.stderr)
         if not s["sealed"]:
             failed += 1
             continue
@@ -401,7 +422,7 @@ def main(argv=None):
                        help="only this tool (repeatable); default: every installed tool")
         s.set_defaults(fn=fn)
     s = sub.add_parser("chat", help="chat with a cheap model that runs model-fit for you (also: model-fit with no command)")
-    s.add_argument("--model", default="deepseek-1214@high", help="the driver model (an OpenRouter model, default DeepSeek V4.1 Flash 1214)")
+    s.add_argument("--model", help="the OpenRouter model that runs the chat (default: DeepSeek V4.1 Flash 1214, or the newest DeepSeek Flash once that's gone)")
     s.add_argument("--cost-limit", type=float, default=0.5, help="stop the chat's own model calls at this many dollars")
     s.set_defaults(fn=cmd_chat)
     s = sub.add_parser("init", help="write the sealed run plan (models, tasks, attempts, cap) before any spend")
@@ -409,7 +430,7 @@ def main(argv=None):
     s.add_argument("--pack", default="demo")
     s.add_argument("--tasks-dir")
     s.add_argument("--tasks", default="all")
-    s.add_argument("--cap", type=float, required=True, help="hard dollar cap for the whole run")
+    s.add_argument("--cap", type=float, help="hard dollar cap for the whole run (needed when a model is billed to your OpenRouter key)")
     s.add_argument("--attempts", type=int, default=3)
     s.add_argument("--out", default="model-fit.plan.json")
     s.set_defaults(fn=cmd_init)
@@ -417,9 +438,9 @@ def main(argv=None):
     s.add_argument("plan")
     s.add_argument("--smoke-task")
     s.set_defaults(fn=cmd_price)
-    s = sub.add_parser("models", help="the curated OpenRouter models and every installed tool's own models")
-    s.add_argument("--prices", action="store_true", help="fetch today's prices (network)")
-    s.add_argument("--refresh", action="store_true", help="ask each tool again instead of using the list cached for an hour")
+    s = sub.add_parser("models", help="every model you can compare: your installed tools' own, and OpenRouter's newest")
+    s.add_argument("search", nargs="?", help="show only models whose name contains this word, from every list")
+    s.add_argument("--refresh", action="store_true", help="ask each tool and OpenRouter again now")
     s.set_defaults(fn=cmd_models)
     s = sub.add_parser("probe-efforts", help="check which effort levels a model accepts and which differ (paid, capped)")
     s.add_argument("model")
@@ -449,6 +470,7 @@ def main(argv=None):
                            if name == "results" else "same as results")
         s.add_argument("run")
         s.add_argument("--json", action="store_true")
+        s.add_argument("--details", action="store_true", help="also show exact names, tokens, calls, every task, and review flags")
         s.add_argument("--receipt", action="store_true", help=argparse.SUPPRESS)
         s.set_defaults(fn=cmd_results)
     s = sub.add_parser("review", help="build a run's review page (tasks where the models disagreed first), or store the labels exported from it")

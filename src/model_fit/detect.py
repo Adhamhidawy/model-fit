@@ -3,10 +3,11 @@
   claude-code  the initialize reply of `claude -p --input-format stream-json` (each model with its effort levels)
   codex        `codex app-server`, method model/list (each model with its reasoning efforts)
   opencode     `opencode models` (provider/model). OpenCode's variant names (effort) are not listed reliably, so any
-               variant is accepted here and OpenCode itself refuses an unknown one at the price step.
+               variant is accepted here.
   agy          `agy models` (the id carries the effort, e.g. gemini-4-neon-high)
 
-Results are cached for an hour in MODEL_FIT_HOME/detected-models.json. MODEL_FIT_DETECTED names a JSON file to use
+A tool only lists the models its own version knows, so the kept copy (MODEL_FIT_HOME/detected-models.json) is dropped
+after an hour, and at once when any tool was updated. MODEL_FIT_DETECTED names a JSON file to use
 instead (tests).
 """
 import json
@@ -108,6 +109,17 @@ def agy_models() -> list:
 READERS = {"claude-code": claude_models, "codex": codex_models, "opencode": opencode_models, "agy": agy_models}
 
 
+def versions() -> dict:
+    """What each tool's command really points at, and when that file changed: different after any update."""
+    out = {}
+    for tool in TOOLS:
+        w = shutil.which(BINARY[tool])
+        if w:
+            real = os.path.realpath(w)
+            out[tool] = [real, int(os.stat(real).st_mtime)]
+    return out
+
+
 def detect(refresh: bool = False) -> dict:
     """{tool: {"installed": bool, "models": [...], "error": str or None}} for every supported tool."""
     fixture = os.environ.get("MODEL_FIT_DETECTED")
@@ -116,10 +128,12 @@ def detect(refresh: bool = False) -> dict:
     cache = paths.home() / "detected-models.json"
     try:
         if not refresh and cache.exists() and time.time() - cache.stat().st_mtime < CACHE_SECONDS:
-            return json.loads(cache.read_text())
+            kept = json.loads(cache.read_text())
+            if kept.get("versions") == versions():
+                return kept["tools"]
     except (OSError, ValueError):
         pass  # an unreadable cache is no cache
-    out = {}
+    out, before = {}, versions()
     for tool in TOOLS:
         if not shutil.which(BINARY[tool]):
             out[tool] = {"installed": False, "models": [], "error": None}
@@ -131,10 +145,24 @@ def detect(refresh: bool = False) -> dict:
             out[tool] = {"installed": True, "models": [], "error": f"{type(e).__name__}: {e}"[:200]}
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(out, indent=2) + "\n")
+        cache.write_text(json.dumps({"versions": before, "tools": out}, indent=2) + "\n")
     except OSError:
         pass
     return out
+
+
+UPDATE = {"claude-code": "run `claude update`"}
+NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "agy": "Antigravity"}
+
+
+def outdated(tool: str, d: dict) -> str | None:
+    """A line for the person when the tool's lab has a newer model than the tool lists."""
+    from . import catalog
+    new = catalog.newer_than(tool, d.get("models") or [])
+    if not new:
+        return None
+    what = ", ".join(f"{m['name']} ({m['released']})" for m in new[:3])
+    return f"{NAMES[tool]} doesn't list {what} yet. Update {NAMES[tool]}" + (f" ({UPDATE[tool]})" if tool in UPDATE else "") + " and check again."
 
 
 def find(tool: str, model_id: str, detected: dict | None = None):

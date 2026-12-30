@@ -33,6 +33,29 @@ def ensure(price_id: str) -> str:
     return p.name
 
 
+# Never picked on the person's behalf: queues with other prices, and "contributor" endpoints, which are cheaper because the
+# provider may use what you send to improve its models (OpenRouter's wording for Solar Pro 4 Contributor, 2026-12-30).
+NOT_PICKED = {"flex", "priority", "batch", "spot", "contributor"}
+MAKERS = {"qwen": "alibaba"}  # labs whose own endpoint has another name
+
+
+def maker_endpoint(price_id: str) -> tuple | None:
+    """(tag, provider name) of the endpoint run by the lab that made the model, or None when it doesn't run one. Other
+    hosts can serve a smaller, lower-precision copy, so the maker's own is used when there is one."""
+    name = sheet_path(price_id, "").name[:-len(".json")]
+    ensure(price_id)
+    newest = sorted((paths.home() / "prices").glob(name + "*.json"))[-1]
+    plain = lambda s: "".join(c for c in s.lower() if c.isalnum())
+    lab = plain(MAKERS.get(price_id.split("/")[0], price_id.split("/")[0]))
+    found = []
+    for e in json.loads(newest.read_text())["data"]["endpoints"]:
+        base, *variant = (e.get("tag") or "").split("/")
+        if len(plain(base)) >= 3 and (plain(base).startswith(lab) or lab.startswith(plain(base))):
+            if not NOT_PICKED & set(variant):
+                found.append((len(variant), e["tag"], e.get("provider_name")))
+    return min(found)[1:] if found else None
+
+
 def endpoint(price_id: str, tag: str) -> dict | None:
     ensure(price_id)
     from .reconcile import price_sheet

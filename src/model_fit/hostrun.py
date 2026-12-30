@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 import tomllib
 from pathlib import Path
 
@@ -81,8 +82,11 @@ def _git(ws, *args, **kw):
 
 
 def host_version(tool: str) -> str | None:
+    """The version really installed. Asked from an empty place: inside a project that pins a version, pnpm answers with
+    the pinned one (seen 2026-12-30: started in the ufo folder, every task pinned to ufo's current pnpm ran on the wrong
+    one and its install failed)."""
     try:
-        r = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=30, cwd=tempfile.gettempdir())
         return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else None
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
@@ -146,6 +150,22 @@ def prepare_workspace(task_dir: Path, ws: Path) -> str:
     return base
 
 
+def check_installs(tasks: list, run_id: str, workers: int = 4) -> dict:
+    """{task name: why} for every task whose dependencies can't be installed on this Mac. Free, and done before the first
+    attempt, so a broken install is found before any model has worked on anything."""
+    def one(task):
+        ws = workspace_dir(run_id, f"check-{task.name}")
+        try:
+            prepare_workspace(task, ws)
+        except (Exception, SystemExit) as e:
+            return task.name, str(e)
+        finally:
+            remove_workspace(ws)
+        return None
+    with ThreadPoolExecutor(workers) as pool:
+        return dict(x for x in pool.map(one, tasks) if x)
+
+
 def git_copy(ws: Path) -> Path:
     """model-fit's own copy of the workspace's git folder, next to the workspace. The agent can edit the one inside
     (git settings can name commands to run), so the patch is made with this one."""
@@ -204,7 +224,7 @@ def codex_command(spec, prompt, ws):
     penv = private_env(ws)
     # /System and /Library/Apple hold only operating-system files. Rosetta needs them to start any child process of an
     # Intel-built tool on Apple silicon (seen: npm's `spawn sh` got EPERM until they were readable).
-    fs = ", ".join([f'":minimal"="read"', '"/System"="read"', '"/Library/Apple"="read"']
+    fs = ", ".join(['":minimal"="read"', '"/System"="read"', '"/Library/Apple"="read"']
                    + [f"{_toml_str(r)}=\"read\"" for r in toolchain_roots()]
                    + ['":workspace_roots"={"."="write"}'])
     return (["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
@@ -381,8 +401,11 @@ def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> 
 
 # Commands that reach for the network. Claude Code and Codex block them; OpenCode has no shell sandbox, so for it this
 # flag is the only signal. A flag sends the attempt to review; it never changes the result.
-NETWORK_CMD = re.compile(r"\b(curl|wget|nc|ncat|ssh|scp|rsync)\b|https?://|\bgit\s+(clone|fetch|pull|push)\b|"
-                         r"\b(npm|pnpm|yarn)\s+(install|i|add)\b|\bpip3?\s+install\b")
+# A command that goes to the network: a download tool being run, or code that opens a connection. An address on its own
+# is not one: code about URLs is full of them (seen 2026-12-30: all 7 flags in a run on ufo were "http://foo.com").
+NETWORK_CMD = re.compile(r"(?:^|[;&|(`\n]|\b(?:then|do|else|xargs|exec|sudo|time|env)\s)\s*(?:curl|wget|nc|ncat|ssh|scp|rsync)\s|"
+                         r"\bgit\s+(clone|fetch|pull|push)\b|\b(npm|pnpm|yarn)\s+(install|i|add)\b|\bpip3?\s+install\b|"
+                         r"\bfetch\(\s*[`'\"]https?://|\bhttps?\.(?:get|request)\(|\burlopen\(|\brequests\.(?:get|post|put)\(")
 RISKY_TOOL = re.compile(r"web|url|browser|fetch|mcp|subagent|search_marketplace|send_message|schedule", re.I)
 
 

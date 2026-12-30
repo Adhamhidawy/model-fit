@@ -19,6 +19,7 @@ from pathlib import Path
 HOME = Path(tempfile.mkdtemp(prefix="mf-review-home-"))
 os.environ["MODEL_FIT_HOME"] = str(HOME)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import results, review  # noqa: E402
 
 ROOT = Path(tempfile.mkdtemp(prefix="mf-review-tasks-"))

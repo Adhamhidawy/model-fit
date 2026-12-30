@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import repotask  # noqa: E402
 
 
@@ -85,4 +86,23 @@ assert repotask.failing_files(out) == ["build/jsx-types.test.ts", "src/b.spec.ts
 start = ["src/a.test.ts", "build/a b.test.ts", "src/__tests__/helper.ts", "src/c.spec.tsx"]
 assert repotask.exclude_flags({"runner": "vitest"}, ["build/a b.test.ts"], start) == " src/a.test.ts src/c.spec.tsx"
 assert repotask.exclude_flags({"runner": "jest"}, ["x.test.js"]) == " --testPathIgnorePatterns='x\\.test\\.js'"  # a pattern
-print("repotask tests: 6 checks passed")
+# 7. A repository whose older tests already fail before the fix: the broken file is left out, a flaky one (passes alone)
+#    stays, and the build goes on. (This path crashed on 2026-12-22: it called a helper that had been removed.)
+asked, said = [], []
+
+
+def suite(image, tmp, cmd, apply_ref):
+    asked.append(cmd)
+    if apply_ref:
+        return 0, True, []
+    return (1, True, ["old/a b.test.ts", "flaky.test.ts"]) if len(asked) == 1 else (1 if "old/" in cmd else 0, True, [])
+
+
+repotask._suite, real_suite = suite, repotask._suite
+d7 = {"runner": "vitest", "run": "pnpm exec", "projects": []}
+res, c = repotask._still_group("img", "/tmp", {"now": "x {files}", "still": "vitest run", "rerun": "vitest run {files}"}, d7, said.append,
+                               ["old/a b.test.ts", "flaky.test.ts", "ok.test.ts"], [])
+repotask._suite = real_suite
+assert res["ok"] and c["excluded_pre_existing"] == ["old/a b.test.ts"] and "vitest run 'old/a b.test.ts'" in asked, (res, c, asked)
+assert "ok.test.ts" in c["still"] and "a b.test.ts" not in c["still"] and "already failing before the fix: old/a b.test.ts" in said[0], (c, said)
+print("repotask tests: 7 checks passed")

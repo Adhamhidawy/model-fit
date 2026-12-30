@@ -60,30 +60,28 @@ Test the tests. The old code has to fail and the real fix has to pass 3 times ou
 model-fit gate ~/.model-fit/tasks/your-repo/your-repo-4f2a91c ~/.model-fit/tasks/your-repo/your-repo-8be03d7
 ```
 
-Write the plan, price it, and run it:
+Write the plan and run it. These two models run on your own plans, so there's no cap to set and nothing to price. With an OpenRouter model in the plan, add `--cap` and run `model-fit price` first, as in the quick start:
 
 ```bash
-model-fit init --models claude-code.claude-haiku-5-5@low,codex.gpt-6-luna@low --tasks-dir ~/.model-fit/tasks/your-repo --tasks your-repo-4f2a91c,your-repo-8be03d7 --attempts 3 --cap 1.00
-```
-
-```bash
-model-fit price model-fit.plan.json
+model-fit init --models claude-code.claude-haiku-5-5@low,codex.gpt-6-luna@low --tasks-dir ~/.model-fit/tasks/your-repo --tasks your-repo-4f2a91c,your-repo-8be03d7 --attempts 3
 ```
 
 ```bash
 model-fit run --plan model-fit.plan.json
 ```
 
-If a run is interrupted, continue it. Attempts that finished aren't run or paid for again:
+Before the first attempt, model-fit checks that every task installs on your Mac, and names any that don't.
+
+If a run is interrupted or stops early, continue it. Attempts that finished aren't run or paid for again, and ones that couldn't run are tried again:
 
 ```bash
 model-fit run --plan model-fit.plan.json --run-id <run-id> --resume
 ```
 
-Show the results again any time:
+Show the results again any time. `--details` adds exact names, tokens, calls, every task, and review flags:
 
 ```bash
-model-fit results <run-id>
+model-fit results <run-id> --details
 ```
 
 ## Other commands
@@ -93,6 +91,6 @@ model-fit results <run-id>
 | `model-fit` | Opens the chat (`--model` changes the driver, `--cost-limit` its spending cap, 50 cents by default) |
 | `model-fit install` / `uninstall` | Adds or removes the skill and commands in every installed AI tool (`--tool` for one) |
 | `model-fit doctor` | Checks Docker, Harbor, your tools, and the key; exits with an error until every FAIL is fixed |
-| `model-fit models` | Lists the curated OpenRouter models and every installed tool's own models (`--refresh` asks the tools again) |
+| `model-fit models` | Lists every installed tool's own models and OpenRouter's newest (`model-fit models qwen` searches every list, `--refresh` asks again now) |
 | `model-fit auth` | Stores your OpenRouter key in the Mac keychain from a hidden prompt (`--delete` removes it) |
 | `model-fit review <run-id> --open` | Builds and opens the local review page (see [results](results.md)) |

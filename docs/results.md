@@ -2,16 +2,23 @@
 
 ## The table
 
-- **solved:** attempts solved out of attempts scored. Attempts that failed to run (a grading error, a usage limit on your plan, or an expired login) are retried once and listed separately from the solve rate. If some attempts never got a result, the results say INCOMPLETE at the top.
-- **cost:** what the model cost. For your own tools it's an estimate at list price, marked `est.`; free OpenCode models show "free".
+- **solved:** attempts solved out of attempts scored. Attempts that failed to run (a grading error, a usage limit on your plan, or an expired login) are retried once and never counted as failures. If some attempts never got a result, the results say INCOMPLETE at the top.
+- **cost:** what the model cost. For your own tools it's an estimate at public list prices; "free" means the model really is free.
 - **per solve:** cost divided by solves, so failed attempts count toward it.
-- **median time** and **calls:** how long an attempt took and how many model calls (or tool turns) it made.
-- **Tokens:** input, the cached part of input, output, and reasoning.
-- **Per task:** solved or failed for each model, or "2 of 3" with more attempts.
+- **time:** how long a typical attempt took (the median).
 
-## The luck line
+Below the table, model-fit only prints what changes how to read it:
 
-Models don't solve the same task the same way every time, so some difference between two models is just chance. The luck line says how big a gap in solve rate has to be before it's more than that: about 1.4 times the noise of one rate (1/√n for n attempts), widened when more than two models are compared. With 1 attempt per model, any gap could be luck. With 2 it's 99 points. With 60 (20 tasks × 3 attempts) it's about 18 points. It tells you how sure the numbers can be, and the choice of model stays yours.
+- **Luck.** See the next section.
+- **Changed existing tests.** Some models edit your existing test files, for example to add their own tests. That doesn't count as a failure: model-fit puts the original tests back before grading, so an edit can't earn a pass. It's shown because you may not want it in your code.
+- **Couldn't run and not counted,** with the reason.
+- **Tasks where they differed,** task by task.
+
+`model-fit results <run-id> --details` adds the exact model names, calls, tokens (input, the cached part of it, output, and reasoning), every task, and review flags, such as a command that went to the network.
+
+## Luck
+
+Models don't solve the same task the same way every time, so some difference between two models is just chance. The line under the table says whether the gaps in your run are bigger than that. The bar is about 1.4 times the noise of one rate (1/√n for n attempts), and higher when more than two models are compared. With 1 attempt per model, any gap could be luck. With 60 (20 tasks × 3 attempts), a gap above about 18 points is more than luck. It tells you how sure the numbers can be, and the choice of model stays yours.
 
 ## The review page
 
@@ -27,7 +34,7 @@ It builds one page in the run folder that loads nothing from the internet, and o
 model-fit review <run-id> --labels ~/Downloads/labels-<run-id>.json
 ```
 
-Reviews are tied to each task's exact content, so rerunning the same tasks needs no new review. The results' `Review:` line always says what hasn't been reviewed. A task you mark broken still counts; to drop it, write a new plan without it and run again.
+Reviews are tied to each task's exact content, so rerunning the same tasks needs no new review. `--details` always says what hasn't been reviewed. A task you mark broken still counts; to drop it, write a new plan without it and run again.
 
 ## What each run saves
 

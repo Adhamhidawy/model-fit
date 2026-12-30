@@ -49,12 +49,14 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
 - **The person chooses:** never pick the models, the tasks, the number of attempts, or the cap yourself. The person
   names them. A reply like "go ahead" or "yes" does not name them: ask again, with two or three concrete options.
 - **Their code:** each model's provider receives parts of the repository. Before pricing or running on the person's own
-  repository, name the providers their models send code to, and leave out any the person isn't comfortable with. Only
+  repository, name the providers their models send code to, and leave out any the person isn't comfortable with. If a
+  model has "contributor" in its name, say that its provider may use their code to improve its models. Only
   use a repository they trust: its install scripts run on their Mac.
 - **Money:** ask before `model-fit price` (it spends a little on one short attempt per paid model) and before
   `model-fit run` (show the projected cost and the cap first). The person's own tools have no per-call bill: they use
   the person's plan, so also say how many attempts will run on each of their tools (tasks times attempts), and model-fit
-  shows an estimated cost at list price afterwards.
+  shows an estimated cost at list price afterwards. If every model runs on their own tools, don't ask for a cap and
+  skip the price step: there is nothing to price.
 - **Refusals stand:** if model-fit refuses an effort level, a "latest" alias, an edited plan, or a run past the cap,
   say why and ask the person. Don't work around it.
 - **Results:** show them as model-fit prints them. Don't name a winner, don't recommend a model, and don't round or
@@ -63,13 +65,14 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
 ## Steps
 
 1. **Check:** `model-fit doctor`. Fix any FAIL line with the person (Docker running, Harbor installed).
-2. **Models:** `model-fit models` lists every installed tool's own models plus the curated OpenRouter models. Ask which
-   two to four to compare. Names:
+2. **Models:** `model-fit models` lists every installed tool's own models plus OpenRouter's newest. The lists are live, so
+   go by them and not by what you remember. Don't paste the whole list: show the newest few per tool the person uses, and
+   use `model-fit models <word>` to look up a model they name. If a NOTE says a tool is out of date, tell them how to
+   update it before they choose. Ask which two to four to compare. Names:
    - `claude-code.<model>@<effort>` and `codex.<model>@<effort>`: their own Claude Code or Codex;
    - `opencode.<provider/model>@<variant>` (or `@default`): their own OpenCode;
    - `agy.<model-id>@default`: their own Antigravity (the id already carries the effort);
-   - `<key>@<effort>`: an OpenRouter model run by mini-swe-agent in Docker (needs a key);
-   - `or.<openrouter id>@default`: any other OpenRouter model.
+   - `or.<openrouter id>@<effort>` (or `@default`): an OpenRouter model run by mini-swe-agent in Docker (needs a key).
 3. **Tasks:** the demo pack (`--pack demo`, 10 small web-app tasks; a quick way to see how it works), or the person's
    repository (the real point):
    1. `model-fit mine <repo>`: show the candidate commits and let the person pick two to five.
@@ -79,15 +82,16 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
    4. `model-fit gate <task-folder> [...]`. Keep only the ADMITTED tasks.
 4. **Plan** (sealed before any spend):
    `model-fit init --models <a>,<b>[,<c>] --tasks-dir <folder> --tasks <t1>,<t2> --attempts <n> --cap <dollars>`.
-   For the demo pack use `--pack demo` instead of `--tasks-dir`. More attempts per task give steadier numbers.
-5. **Price:** `model-fit price model-fit.plan.json`. Show the projection. If it is over the cap, offer fewer tasks,
+   Leave out `--cap` when every model runs on their own tools. For the demo pack use `--pack demo` instead of
+   `--tasks-dir`. More attempts per task give steadier numbers.
+5. **Price** (only with an OpenRouter model): `model-fit price model-fit.plan.json`. Show the projection. If it is over the cap, offer fewer tasks,
    attempts, or models, or a new plan with a higher cap.
 6. **Run** (after the person confirms): `model-fit run --plan model-fit.plan.json`. It prints the results at the end.
-7. **Results:** show them as printed: the per-model table, the tokens, the per-task grid, the luck line, any notes
-   (estimates, less-isolated setups, flags), and the `Review:` line. `model-fit results <run-id>` prints them again.
-8. **Review (optional, their call):** if the `Review:` line names tasks where the models disagreed, offer the review
+7. **Results:** show them as printed, and nothing more: the table and the lines under it. `model-fit results <run-id>`
+   prints them again. If the person wants tokens, exact names, every task, or flags, add `--details`.
+8. **Review (optional, their call):** if the results name tasks where the models differed, offer the review
    page: `model-fit review <run-id> --open`. They label each task fair or broken and export the labels; when they give
-   you the file, run `model-fit review <run-id> --labels <file>` and show the new `Review:` line.
+   you the file, run `model-fit review <run-id> --labels <file>` and show what it prints.
 
 Build, gate, and run take minutes. Start them, wait, and report. If a command fails, show its error and stop. If a run
 was interrupted, offer to continue it: `model-fit run --plan <plan> --run-id <run-id> --resume` keeps finished attempts.

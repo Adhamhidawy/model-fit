@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import seal  # noqa: E402
 
 FIX = "export function nextNumber(previousNumber: number) { return previousNumber + 2 }"

@@ -13,6 +13,7 @@ from pathlib import Path
 HOME = Path(tempfile.mkdtemp(prefix="mf-price-home-"))
 os.environ["MODEL_FIT_HOME"] = str(HOME)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 os.environ["MODEL_FIT_DETECTED"] = str(Path(__file__).resolve().parent / "fixtures" / "detected.json")  # no real tool calls
 from model_fit import classify, flow, paths  # noqa: E402
 

@@ -122,9 +122,16 @@ def status(res: dict) -> dict:
             "disagreed_unreviewed": [t for t in res["disagreed"] if t not in ok]}
 
 
-def lines(res: dict) -> list:
-    """What was not reviewed, under the results (rule 3). The numbers themselves never change."""
+def lines(res: dict, details: bool = True) -> list:
+    """What was not reviewed, under the results (rule 3). The numbers themselves never change. The short results only
+    mention a review when there is something to do."""
     s = status(res)
+    if not details:
+        du, out = s["disagreed_unreviewed"], []
+        if du:
+            what = "that task's tests" if len(du) == 1 else "those tasks' tests"
+            out.append(f"A broken test can cause a gap like this. To check {what}: model-fit review {res.get('run', '<run>')} --open")
+        return out + (broken_line(s) if s["broken"] else [])
     n, k = len(s["tasks"]), len(s["pack"]) + len(s["reviewed"])
     if s["pack"] and len(s["pack"]) == n:
         return [f"Review: the {n} task{'s' * (n != 1)} {'come' if n != 1 else 'comes'} from a model-fit pack, approved with the pack."]
@@ -145,11 +152,13 @@ def lines(res: dict) -> list:
     out = [line]
     if du:
         out.append(f"  Review them with: model-fit review {res.get('run', '<run>')}")
-    if s["broken"]:
-        it = "it" if len(s["broken"]) == 1 else "them"
-        out.append(f"You marked broken: {', '.join(s['broken'])}. The numbers above still count {it}; to drop {it}, "
-                   "write a new plan without it and run again.")
-    return out
+    return out + (broken_line(s) if s["broken"] else [])
+
+
+def broken_line(s: dict) -> list:
+    it = "it" if len(s["broken"]) == 1 else "them"
+    return [f"You marked broken: {', '.join(s['broken'])}. The numbers above still count {it}; to drop {it}, "
+            f"write a new plan without {it} and run again."]
 
 
 # ---------------------------------------------------------------------------------------------------- the page

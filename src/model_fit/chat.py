@@ -14,7 +14,6 @@ How it behaves:
 import os
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
 from . import keys, paths, registry
 
@@ -61,12 +60,13 @@ def driver_config(model_key: str) -> dict:
     return {"model_class": "openrouter", "model_name": spec["id"], "cost_tracking": "ignore_errors", "model_kwargs": kw}
 
 
-def start(model_key: str = "deepseek-1214@high", cost_limit: float = 0.5, first_message: str | None = None):
+def start(model_key: str | None = None, cost_limit: float = 0.5, first_message: str | None = None):
     key, source = keys.get_key()
     if not key:
         raise SystemExit("The chat runs on a cheap model through your OpenRouter key: run `model-fit auth` first.\n"
                          "Inside Claude Code, Codex, OpenCode, or Antigravity you don't need a key: run `model-fit install` "
                          "and use model-fit from there.")
+    model_key = model_key or registry.cheap_model()
     os.environ["OPENROUTER_API_KEY"] = key  # this process only; never written to a file
     from minisweagent.agents.interactive import InteractiveAgent
     from minisweagent.config import builtin_config_dir, get_config_from_spec

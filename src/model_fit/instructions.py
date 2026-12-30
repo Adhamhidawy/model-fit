@@ -15,9 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import keys
-from .reconcile import call_cost, price_sheet, rates
 
-DRAFT_MODEL = {"id": "deepseek/deepseek-v4.1-flash-1214", "provider": "deepseek"}
 DRAFT_PROMPT = """You write the task text for a coding agent: a bug report as a user of this library would file it.
 Describe what goes wrong and what should happen instead, in the user's terms, with a short example if the material has
 one. Do not describe how to fix it. Do not name internal functions, files, or tests unless the material's own problem
@@ -75,8 +73,10 @@ def draft(mat: dict) -> dict:
     if not key:
         raise SystemExit("no OpenRouter key: run `model-fit auth`")
     src = draft_source(mat)
-    body = {"model": DRAFT_MODEL["id"], "messages": [{"role": "user", "content": DRAFT_PROMPT + src}], "max_tokens": 4000,
-            "provider": {"only": [DRAFT_MODEL["provider"]], "allow_fallbacks": False}, "usage": {"include": True}}
+    from . import registry
+    m = registry.resolve(registry.cheap_model())
+    body = {"model": m["id"], "messages": [{"role": "user", "content": DRAFT_PROMPT + src}], "max_tokens": 4000,
+            **({"provider": {"only": [m["provider"]], "allow_fallbacks": False}} if m["provider"] else {}), "usage": {"include": True}}
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump(body, f)
     r = subprocess.run(["curl", "-s", "--max-time", "300", "-H", "@-", "-H", "Content-Type: application/json",

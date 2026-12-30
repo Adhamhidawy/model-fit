@@ -18,9 +18,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
+__import__("os").environ["MODEL_FIT_HOME"] = __import__("tempfile").mkdtemp(prefix="mf-est-")
 from model_fit import estimate  # noqa: E402
 
-P = estimate.sheet()
+P = None  # offline: the sheet that ships with model-fit
 
 # 1. Claude Code (real row) and the 5-minute vs 1-hour cache-write split.
 haiku = {"arm": "claude-code.claude-haiku-5-5@low", "host_usage": {"input_tokens": 26, "cache_creation_input_tokens": 17625,
@@ -42,9 +44,9 @@ assert estimate.estimate(luna, P)["usd"] == 0.003578, estimate.estimate(luna, P)
 neon = {"arm": "agy.gemini-4-neon-high@default", "host_usage": {"input_tokens": 10415, "output_tokens": 657,
         "thinking_tokens": 616, "cache_read_tokens": 8113, "total_tokens": 11072}}
 e = estimate.estimate(neon, P)
-assert e["usd"] == 0.042317 and e["basis"] == "gemini-4-neon at the API list price", e
+assert e["usd"] == 0.042317 and e["basis"] == "gemini-4-neon at the public list price (2026-12-21)", e
 
-# 4. No published price -> no estimate (never $0); OpenCode's own cost is used as reported.
+# 4. No published price -> no estimate (never $0); a charge OpenCode reports is used as it is.
 miss = estimate.estimate({"arm": "codex.gpt-6-sol@low", "host_usage": {"input_tokens": 10}}, P)
 assert miss == {"usd": None, "basis": "codex", "missing": "no published price for gpt-6-sol"}, miss
 assert estimate.estimate({"arm": "opencode.opencode-go/glm-5.4@default", "host_cost_usd": 0.0123}, P)["usd"] == 0.0123

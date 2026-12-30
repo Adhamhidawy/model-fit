@@ -13,6 +13,7 @@ from pathlib import Path
 TMP = Path(tempfile.mkdtemp(prefix="mf-safety-")).resolve()
 os.environ["MODEL_FIT_HOME"] = str(TMP / "home")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 os.environ["MODEL_FIT_DETECTED"] = str(Path(__file__).resolve().parent / "fixtures" / "detected.json")  # no real tool calls
 from model_fit import chat, cli, hostrun, repotask, review  # noqa: E402
 

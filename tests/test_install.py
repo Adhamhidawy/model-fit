@@ -11,6 +11,7 @@ HOME = Path(tempfile.mkdtemp(prefix="mf-install-home-"))
 os.environ["HOME"] = str(HOME)
 os.environ["MODEL_FIT_HOME"] = str(HOME / ".model-fit")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 fx = HOME / "detected.json"
 fx.write_text(json.dumps({t: {"installed": True, "models": [], "error": None} for t in ("claude-code", "codex", "opencode", "agy")}))
 os.environ["MODEL_FIT_DETECTED"] = str(fx)

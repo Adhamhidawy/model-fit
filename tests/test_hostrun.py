@@ -2,11 +2,13 @@
 transcript parsers, and how a host trial is graded. Expected values are worked by hand.
 Run: python3 -I tests/test_hostrun.py"""
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import hostrun  # noqa: E402
 from model_fit.classify import classify  # noqa: E402
 
@@ -143,4 +145,22 @@ assert not str(OW).startswith("/Users/") and hostrun.workspace_dir("r1", "0001-x
 assert hostrun.AGY_SETTINGS["permissions"] == {"allow": ["command(*)"], "deny": ["read_url(*)", "execute_url(*)", "mcp(*)"]}
 assert hostrun.AGY_SETTINGS["allowNonWorkspaceAccess"] is False
 assert [bool(hostrun.NETWORK_CMD.search(c)) for c in ("curl -s https://x.io", "npm install left-pad", "npm test", "git status")] == [True, True, False, False]
-print("hostrun tests: 12 checks passed")
+# An address in code or test data is not network use (seen 2026-12-30: 7 false flags in one run on ufo); running a
+# download tool or opening a connection is.
+hits = lambda c: bool(hostrun.NETWORK_CMD.search(c))
+assert not any(map(hits, ("python3 - <<'E'\ns='http://foo.com/?a=1'\nE", "grep -rn https://example.com src", "node -e 'parse(\"http://x.io\")'", "echo ssh keys")))
+assert all(map(hits, ("cd x && curl -s y.io", "node -e 'fetch(\"https://x.io\")'", "(wget x.io)", "if true; then curl x.io; fi")))
+# 13. The installed package manager's version is asked away from the project: inside one that pins a version, pnpm answers
+#     with the pinned one (seen 2026-12-30), and the wrong one would run.
+fake = Path(tempfile.mkdtemp())
+(fake / "pnpm").write_text('#!/bin/sh\nif [ -f package.json ]; then echo 10.33.2; else echo 12.4.2; fi\n')
+(fake / "pnpm").chmod(0o755)
+old_path, old_cwd = os.environ["PATH"], os.getcwd()
+os.environ["PATH"] = f"{fake}:{old_path}"
+os.chdir(pw)
+try:
+    assert hostrun.host_version("pnpm") == "12.4.2", hostrun.host_version("pnpm")
+finally:
+    os.environ["PATH"] = old_path
+    os.chdir(old_cwd)
+print("hostrun tests: 13 checks passed")

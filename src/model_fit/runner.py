@@ -18,7 +18,7 @@ Harbor job folders go in DIR/jobs/.
 Stop rules: before a paid episode starts, spend plus the per-attempt limit for it and for every running paid episode
 must stay within the cap (an attempt stops at its limit, give or take its last model call); any $0-cost empty call; any record that fails the cost
 check; a served provider or model off its pin; a version off its pin; the instruction missing from the prompt;
-a missing price sheet; infra plus grader errors above 10% after at least 10 episodes. When a stop fires, episodes
+a missing price sheet; attempts that could not run or be graded above 10% after at least 10 in this session. When a stop fires, episodes
 already running are finished and recorded. At the end, OpenRouter's reported key usage must match the rows within
 max($0.05, 2%); missing usage is "cost unknown", never zero.
 
@@ -31,7 +31,6 @@ import json
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -39,7 +38,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, hostrun, keys, openrouter, paths, registry
+from . import __version__, estimate, hostrun, keys, openrouter, paths, registry
 from .classify import MINI_VERSION, classify, trial_dirs
 
 HARBOR_VERSION = "0.28.0"
@@ -247,6 +246,15 @@ def main(argv):
     if openrouter_arms and not STATE["key"]:
         raise SystemExit("no OpenRouter key: run `model-fit auth`")
 
+    host_arms = [arm for arm in arms if is_host_arm(arm)]
+    if host_arms:
+        print(f"[{run_id}] checking that {len(tasks)} task{'s' * (len(tasks) != 1)} can be installed on this Mac (free)", file=sys.stderr, flush=True)
+        bad = hostrun.check_installs([STATE["tasks_root"] / t for t in tasks], run_id)
+        if bad:
+            raise SystemExit("No attempt was started, because these tasks can't be installed on this Mac:\n"
+                             + "\n".join(f"  {t}: {why}" for t, why in bad.items())
+                             + "\nLeave them out with a new plan (model-fit init), or fix the install and run again.")
+
     out.mkdir(parents=True, exist_ok=True)
     results, errors, stops = out / "results.jsonl", out / "errors.jsonl", out / "stops.jsonl"
     schedule = [{"arm": arm, "task": t, "attempt": k} for arm in arms for t in tasks for k in range(first, first + attempts)]
@@ -280,6 +288,7 @@ def main(argv):
                              for d in paths.prices_dirs() if d.exists() for p in sorted(d.glob("*.json"))},
             "key_source": keys.get_key()[1] if openrouter_arms else "not needed (native-login arms only)",
             "host_clis": host_cli_versions(arms),
+            "list_prices": estimate.arm_prices([a for a in arms if is_host_arm(a)]),
             "schedule": schedule,
             "key_usage_before_usd": key_usage() if openrouter_arms else None,
         }
@@ -297,14 +306,13 @@ def main(argv):
         if used is not None:
             spent = max(spent, used - manifest["key_usage_before_usd"])
     finished = {(r["arm"], r["task"], r["attempt"]) for r in load(results)}
+    # A resumed run starts its error count again: what failed before is tried again, and old errors don't stop it.
     err_count = {}
-    for r in load(errors):
-        err_count[(r["arm"], r["task"], r["attempt"])] = err_count.get((r["arm"], r["task"], r["attempt"]), 0) + 1
-    queue = [e for e in schedule if (e["arm"], e["task"], e["attempt"]) not in finished
-             and err_count.get((e["arm"], e["task"], e["attempt"]), 0) < 2]
-    done, n_err = len(done_rows), len(load(errors))
+    queue = [e for e in schedule if (e["arm"], e["task"], e["attempt"]) not in finished]
+    done, tried, n_err = len(done_rows), 0, 0
     stopped = threading.Event()
-    print(f"[{run_id}] {len(queue)} of {len(schedule)} episodes to run, cap ${cap}, seed {seed}, spent so far ${spent:.4f}", file=sys.stderr)
+    print(f"[{run_id}] {len(queue)} of {len(schedule)} attempts to run, "
+          + (f"cap ${cap:g}, spent so far ${spent:.4f}" if openrouter_arms else "all on your own plans"), file=sys.stderr)
 
     def stop(reason):
         append(stops, {"at": now(), "reason": reason, "spent_usd": round(spent, 6), "done": done})
@@ -312,7 +320,7 @@ def main(argv):
         print(f"[{run_id}] STOP: {reason}", file=sys.stderr)
 
     def record(entry, fut):
-        nonlocal spent, done, n_err
+        nonlocal spent, done, tried, n_err
         try:
             row = fut.result()
         except (Exception, SystemExit) as e:  # a harness crash becomes a row, never a lost attempt or an aborted run
@@ -323,6 +331,7 @@ def main(argv):
             row.setdefault("flags", []).append({"finished_after_stop": True})
         spent += row.get("cost_billed") or 0.0
         done += 1
+        tried += 1
         if row["scored"]:
             append(results, row)
         else:
@@ -334,13 +343,16 @@ def main(argv):
                 queue.append(entry | {"seq": entry["seq"] + 10000})
         flags = {list(f)[0] for f in row.get("flags", [])}
         cost = row.get("cost_billed")
-        print(f"[{run_id}] {done}: {entry['arm']} {entry['task']} a{entry['attempt']} -> {row['class']} "
-              f"{'$%.4f' % cost if cost is not None else 'cost unknown'} (spent ${spent:.4f}) {sorted(flags) or ''}", file=sys.stderr)
+        shown = sorted(flags - {"cost_unknown", "cli_cost_estimate_usd"} if entry["arm"] in host_arms else flags)
+        print(f"[{run_id}] {done} of {len(schedule)}: {entry['arm']} {entry['task']} a{entry['attempt']} -> {row['class']}"
+              + (f" in {row['agent_seconds']:.0f} s" if entry["arm"] in host_arms and row.get("agent_seconds") else "")
+              + ("" if entry["arm"] in host_arms else f" {'$%.4f' % cost if cost is not None else 'cost unknown'} (spent ${spent:.4f})")
+              + (f" {shown}" if shown else ""), file=sys.stderr)
         hit = sorted(flags & STOP_FLAGS)
         if hit and not stopped.is_set():
             stop(f"{', '.join(hit)} in {entry['arm']} {entry['task']} a{entry['attempt']}")
-        elif done >= 10 and n_err / done > 0.10 and not stopped.is_set():
-            stop(f"infra plus grader errors {n_err}/{done} above 10%")
+        elif tried >= 10 and n_err / tried > 0.10 and not stopped.is_set():
+            stop(f"{n_err} of {tried} attempts could not run or be graded (the limit is 1 in 10)")
 
     halt_new = False  # set when the stop time passes: no new episodes, running ones finish normally
 
@@ -409,6 +421,6 @@ def main(argv):
     if ok is False:
         append(stops, {"at": now(), "reason": f"spend does not reconcile: rows ${rows_spent:.4f}, key usage change {delta}",
                        "spent_usd": round(rows_spent, 6), "done": done})
-    print(f"[{run_id}] done: {done} episodes; rows ${rows_spent:.4f}; key usage change {delta}; reconciled {ok}; "
-          f"{leak}; not run {len(queue)}", file=sys.stderr)
+    print(f"[{run_id}] done: {done} attempt{'s' * (done != 1)}" + (f", {len(queue)} not run" if queue else "")
+          + (f"; ${rows_spent:.4f} spent, key usage changed by {'?' if delta is None else f'${delta:.4f}'}; {leak}" if openrouter_arms else ""), file=sys.stderr)
     return final

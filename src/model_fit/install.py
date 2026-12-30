@@ -12,7 +12,6 @@ covers both. What was written is recorded in MODEL_FIT_HOME/installed.json, and 
 """
 import json
 import re
-import shutil
 from pathlib import Path
 
 from . import detect, paths

@@ -5,6 +5,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 os.environ["MODEL_FIT_HOME"] = "/nonexistent-model-fit-home"  # only the sheets that ship with the package
 from model_fit.reconcile import price_sheet, rates, call_cost
 

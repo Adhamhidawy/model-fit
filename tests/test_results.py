@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import results  # noqa: E402
 
 # 1. Thresholds match the hand arithmetic.
@@ -63,25 +64,34 @@ assert r["disagreed"] == ["t2", "t3"], r["disagreed"]
 # 4. The luck line.
 assert r["luck"] == {"attempts_per_model": 6, "pairs": 3, "gap_points": 69.8}, r["luck"]
 
-# 5. The rendered results: the numbers, an unknown cost shown as such (never $0), and no advice.
+# 5. The short view: one table, plain names, no $0 for an unknown cost, no advice, and nothing about tokens.
 out = results.render(r)
 lines = out.splitlines()
-assert lines[1] == "3 tasks, 2 attempts per task, 3 models", lines[1]
+assert lines[0] == "nowhere: 3 tasks, 2 attempts each" and lines[1].startswith("INCOMPLETE: 12 of 18"), lines[:2]
 arow = next(l for l in lines if l.startswith("  a "))
-assert "3 of 6" in arow and "$0.0600" in arow and "$0.0200" in arow, arow
+assert arow.split() == ["a", "3", "of", "6", "$0.06", "$0.02", "-"], arow
 brow = next(l for l in lines if l.startswith("  b "))
 assert "6 of 6" in brow and "unknown" in brow and "$0" not in brow, brow
-assert "none scored" in next(l for l in lines if l.startswith("  c ")), out
+assert "no result" in next(l for l in lines if l.startswith("  c ")), out
 t2row = next(l for l in lines if l.startswith("  t2"))
-assert t2row.split() == ["t2", "1", "of", "2", "2", "of", "2", "not", "run"], t2row
-assert "With 6 attempts per model, a gap under 70 points in solve rate between any 2 of the 3 models could be luck." in out, out
-assert "c: 1 attempt failed to run and was not scored (see errors.jsonl)." in out, out
+assert t2row.split() == ["t2", "1", "of", "2", "2", "of", "2", "not", "run"] and not any(l.startswith("  t1") for l in lines), out
+assert "with 6 attempts per model, only a gap above 70 points says much" in out, out  # a 50%, b 100%: 50 < 69.8
+assert "Couldn't run and not counted: 1 attempt (c 1)" in out, out
+assert "Tokens" not in out and "--details" in lines[-1], out
 for word in ("incumbent", "challenger", "keep", "switch", "verdict", "winner", "better"):
     assert word not in out.lower(), word
+full = results.render(r, details=True)
+assert "Tokens" in full and "Per task" in full and any(l.startswith("  t1") for l in full.splitlines()) and "$0.0600" in full, full
 
-# 6. One attempt per model: any gap could be luck (the bar is above 100 points).
+# 6. The sentence on luck: any gap at 1 attempt; a gap bigger than chance is named (30 attempts, 100% against 50%: 50 > 25.56);
+#    models that did the same can't be told apart; changed tests are a note, not a failure.
 r1 = results.build(run_dir(["a", "b"], ["t1"], 1, [row("a", "t1", 1, True), row("b", "t1", 1, False)]))
-assert "With 1 attempt per model, any gap in solve rate could be luck." in results.render(r1), results.render(r1)
+assert "With 1 attempt per model, any gap here could be luck." in results.render(r1), results.render(r1)
+big = results.build(run_dir(["a", "b"], ["t1"], 30, [row("a", "t1", i, True) for i in range(30)] + [row("b", "t1", i, i % 2 == 0) for i in range(30)]))
+assert "Bigger than luck would explain: the gap between a and b." in results.render(big), results.render(big)
+same = results.build(run_dir(["a", "b"], ["t1"], 1, [row("a", "t1", 1, True) | {"tests_edited": True}, row("b", "t1", 1, True)]))
+assert "Every model solved every task, so this run can't tell them apart on quality." in results.render(same)
+assert "Changed existing tests: a in 1 attempt." in results.render(same), results.render(same)
 
 # 7. Saved results go stale when a pin or the task set changes.
 pins = {"a": {"model": "x", "effort": "high", "harness": "mini", "harness_version": "2.4.6", "access": "openrouter"}}

@@ -8,12 +8,18 @@
 | Your own Codex | `codex.<model>@<effort>` | `codex.gpt-6-luna@low` |
 | Your own OpenCode | `opencode.<provider/model>@<variant>` or `@default` | `opencode.opencode-go/glm-5.4@default` |
 | Your own Antigravity | `agy.<model-id>@default` (the id carries the effort) | `agy.gemini-4-neon-high@default` |
-| OpenRouter, curated | `<key>@<effort>` | `deepseek-1214@high` |
-| OpenRouter, any other model | `or.<id>@default` | `or.qwen/qwen3.8-max@default` |
+| OpenRouter | `or.<id>@<effort>` or `@default` | `or.anthropic/claude-opus-5.6@high` |
 
-`model-fit models` lists what you can use. It asks each installed tool for its own list, with no prompt sent and nothing spent: Claude Code and Codex report each model with its effort levels, OpenCode and Antigravity report their model ids. OpenCode's effort variants aren't listed reliably, so model-fit accepts the variant you name, and OpenCode decides what to do with one it doesn't know when the run starts.
+`model-fit models` lists what you can use, and every list is live:
 
-The 10 curated OpenRouter models are each pinned to their maker's own endpoint, with the effort levels I checked and the date I checked them. For any other OpenRouter model, OpenRouter picks the provider for each call, so the provider can change during a run. model-fit refuses an unlisted effort and a floating "latest" alias, so you always know what ran.
+- **Your own tools** report their models themselves, with no prompt sent and nothing spent. A tool only knows the models its own version came with. If its maker has released a newer one, model-fit says so and tells you to update the tool. The list is read again as soon as a tool is updated.
+- **OpenRouter** publishes every model with its release date, price, and effort levels. model-fit shows the newest of each family from labs that release coding models often, and `model-fit models <word>` searches all of them.
+
+OpenCode's effort variants aren't listed reliably, so model-fit accepts the variant you name, and OpenCode decides what to do with one it doesn't know when the run starts.
+
+For OpenRouter models, model-fit sends the exact dated version and uses the endpoint run by the model's own maker when there is one, because other hosts can serve a lower-precision copy. When there isn't one, OpenRouter picks the provider for each call, so it can change during a run. model-fit never picks a "contributor" endpoint by itself: those are cheaper because the provider may use what you send to improve its models. A model with "contributor" in its own name works the same way, in OpenCode too. To keep every OpenRouter call away from providers that train on prompts, turn that off in [your OpenRouter privacy settings](https://openrouter.ai/settings/privacy). Effort levels are the ones OpenRouter lists; two levels can still behave alike on some models. model-fit refuses an unlisted effort and a floating "latest" alias, so you always know what ran.
+
+Ten models also have short names, such as `deepseek-1214@high`, from when I checked their effort levels by hand in December 2026. Those still work.
 
 ## Driving model-fit from each tool
 
@@ -21,7 +27,7 @@ model-fit itself needs Docker, the network, and its own folder (`~/.model-fit`),
 
 - **Claude Code:** the model-fit commands pre-approve only `model-fit doctor`, `models`, `mine`, and `results`, which are free and change nothing in your project. Everything else asks you, including pricing and running.
 - **Codex:** its default sandbox blocks model-fit. In my tests I started Codex with `--dangerously-bypass-approvals-and-sandbox` and asked it to run only model-fit commands; weigh that before you do the same.
-- **OpenCode:** it has no sandbox, and its default permissions allow shell commands, so it won't show a prompt before a paid run. model-fit's skill tells it to ask you first; the plan's cap is the hard limit.
+- **OpenCode:** it has no sandbox, and its default permissions allow shell commands, so it won't show a prompt before a paid run. model-fit's skill tells it to ask you first, and the plan's cap is the hard limit on OpenRouter spending.
 - **Antigravity:** allow `command(model-fit*)` in its permissions. In my test it first ran model-fit inside its terminal sandbox, which failed, then reran it outside the sandbox, which worked.
 
 ## How your own tools' models run

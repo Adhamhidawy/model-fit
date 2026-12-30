@@ -12,6 +12,7 @@ if platform.system() != "Darwin":
 os.environ["MODEL_FIT_KEYCHAIN_SERVICE"] = "model-fit-selftest"
 os.environ.pop("OPENROUTER_API_KEY", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+__import__("os").environ["MODEL_FIT_OFFLINE"] = "1"  # no test touches the network
 from model_fit import keys  # noqa: E402
 
 fake = "sk-or-v1-selftest-0123456789abcdef"

@@ -2,7 +2,6 @@
 against the plan's cap. A projection past the cap is refused. Subscription arms have no per-call bill: they
 are listed, not priced. The projection is a rough guide (tasks differ in size), so it carries a margin, and the
 runner's own cap still stops the run mid-way if real spend heads past it."""
-import json
 
 MARGIN = 2.0
 
@@ -46,8 +45,5 @@ def describe(projection: dict) -> str:
     lines = [f"Projected spend: ${projection['total']:.2f} for {n} attempt{'s' * (n != 1)} per model "
              f"(one smoke attempt per paid model x {projection['margin']:g} margin; tasks differ in size)"]
     for arm, c in projection["per_arm"].items():
-        lines.append(f"  {arm}: about ${c:.2f}")
-    for arm in projection["unpriced_subscription_arms"]:
-        lines.append(f"  {arm}: {n} attempt{'s' * (n != 1)} on your own plan (no per-call bill; an estimated cost at list "
-                     "price is shown after the run)")
+        lines.append(f"  {arm}: " + (f"about ${c:.2f}" if c >= 0.005 else "under $0.01"))
     return "\n".join(lines)

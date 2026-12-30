@@ -1,4 +1,4 @@
-"""The run plan: which models, which tasks, how many attempts, and the dollar cap, written before any spend and
+"""The run plan: which models, which tasks, how many attempts, and the dollar cap (none when nothing is billed), written before any spend and
 sealed (hashed and dated). A plan edited after it was sealed is refused, so nobody can change the comparison after
 seeing results.
 
@@ -16,7 +16,7 @@ def _digest(body: dict) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def write(path: Path, models: list[str], tasks: list[str], cap_usd: float = 5.0, tasks_root: str = "",
+def write(path: Path, models: list[str], tasks: list[str], cap_usd: float | None = 5.0, tasks_root: str = "",
           attempts: int = 3) -> dict:
     models = list(models)
     if not models:
@@ -25,12 +25,12 @@ def write(path: Path, models: list[str], tasks: list[str], cap_usd: float = 5.0,
         raise ValueError("a model is listed twice")
     if not tasks:
         raise ValueError("name at least one task")
-    if cap_usd <= 0:
+    if cap_usd is not None and cap_usd <= 0:  # None: every model runs on the person's own plans, so nothing is billed
         raise ValueError("the cap must be above $0")
     if int(attempts) < 1:
         raise ValueError("at least 1 attempt per task")
     body = {"models": models, "tasks": sorted(tasks), "tasks_root": str(tasks_root), "attempts": int(attempts),
-            "cap_usd": float(cap_usd)}
+            "cap_usd": None if cap_usd is None else float(cap_usd)}
     doc = {"plan": body, "sealed": {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                     "sha256": _digest(body)}}
     path = Path(path)
