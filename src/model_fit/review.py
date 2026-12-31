@@ -46,12 +46,19 @@ def _files(root: Path) -> dict:
     return out
 
 
+GATED = ("tests", "solution", "environment")  # what the gate checks; it never reads the instruction
+
+
 def task_hash(task: Path) -> str:
+    return content_hash(task)
+
+
+def content_hash(task: Path, parts=("instruction.md", *GATED)) -> str:
     """The task as a person judges it: the instruction, the tests, the reference fix, and the starting repo. Gate
     results, probes, and proposed texts are left out, so re-gating a task keeps its review."""
     task = Path(task)
     h = hashlib.sha256()
-    for part in ("instruction.md", "tests", "solution", "environment"):
+    for part in parts:
         p = task / part
         files = [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.is_file()) if p.exists() else []
         for f in files:
@@ -122,6 +129,17 @@ def status(res: dict) -> dict:
             "disagreed_unreviewed": [t for t in res["disagreed"] if t not in ok]}
 
 
+def changed_since(res: dict) -> list:
+    """Tasks that are not what the models got in this run any more (runs from before 0.1.1 didn't record it)."""
+    root = Path(res["tasks_root"])
+    return [t for t, h in (res.get("task_content") or {}).items() if not (root / t).is_dir() or task_hash(root / t) != h]
+
+
+def changed_line(res: dict) -> list:
+    c = changed_since(res)
+    return [f"Changed or gone since this run: {', '.join(c)}. The review page can only show what is there now."] if c else []
+
+
 def lines(res: dict, details: bool = True) -> list:
     """What was not reviewed, under the results (rule 3). The numbers themselves never change. The short results only
     mention a review when there is something to do."""
@@ -131,7 +149,7 @@ def lines(res: dict, details: bool = True) -> list:
         if du:
             what = "that task's tests" if len(du) == 1 else "those tasks' tests"
             out.append(f"A broken test can cause a gap like this. To check {what}: model-fit review {res.get('run', '<run>')} --open")
-        return out + (broken_line(s) if s["broken"] else [])
+        return out + (changed_line(res) if out else []) + (broken_line(s) if s["broken"] else [])
     n, k = len(s["tasks"]), len(s["pack"]) + len(s["reviewed"])
     if s["pack"] and len(s["pack"]) == n:
         return [f"Review: the {n} task{'s' * (n != 1)} {'come' if n != 1 else 'comes'} from a model-fit pack, approved with the pack."]
@@ -152,7 +170,7 @@ def lines(res: dict, details: bool = True) -> list:
     out = [line]
     if du:
         out.append(f"  Review them with: model-fit review {res.get('run', '<run>')}")
-    return out + (broken_line(s) if s["broken"] else [])
+    return out + changed_line(res) + (broken_line(s) if s["broken"] else [])
 
 
 def broken_line(s: dict) -> list:
@@ -230,7 +248,11 @@ def page_data(run_dir: Path) -> dict:
     rows = report.load(run_dir / "results.jsonl") + report.load(run_dir / "errors.jsonl")
     root = Path(res["tasks_root"])
     items = []
+    changed = set(changed_since(res))
     for t, g, why in order(res, rows):
+        if not (root / t).is_dir():
+            continue
+        why += " This task changed after the run: what you see here is not exactly what the models got." if t in changed else ""
         it = _task_item(root / t, g, why)
         it["attempts"] = [_attempt(r, run_dir, root / t) for r in sorted(
             (r for r in rows if r.get("task") == t), key=lambda r: (str(r.get("arm")), r.get("attempt") or 0))]

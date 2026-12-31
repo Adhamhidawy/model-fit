@@ -59,6 +59,20 @@ install.manifest_path().write_text(json.dumps(rec))
 install.install(["codex"])
 assert not stale.exists() and (HOME / ".codex/skills/model-fit/SKILL.md").exists()
 
+#    A file with the same name that model-fit didn't write is never replaced, and nothing else is written either.
+mine = HOME / ".codex/skills/model-fit-results/SKILL.md"
+rec = json.loads(install.manifest_path().read_text())
+rec["codex"].remove(str(mine))
+install.manifest_path().write_text(json.dumps(rec))
+mine.write_text("my own skill")
+try:
+    install.install(["codex"])
+    raise AssertionError("someone else's file was replaced")
+except SystemExit as e:
+    assert str(mine) in str(e) and mine.read_text() == "my own skill"
+mine.unlink()
+install.install(["codex"])
+
 # 4. Uninstall removes exactly what was written (a file the user added next to it stays) and empty model-fit folders.
 keep = HOME / ".claude/commands/my-own.md"
 keep.write_text("mine")

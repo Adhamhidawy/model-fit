@@ -5,12 +5,12 @@
   },
   "metadata": {
     "description": "Compare coding models on your own repository: each one's solves, cost, time, and tokens. Drives the model-fit command.",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "plugins": [
     {
       "name": "model-fit",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Compare coding models on your own repository: each one's solves, cost, time, and tokens. Drives the model-fit command.",
       "author": {
         "name": "Adham Khaled"

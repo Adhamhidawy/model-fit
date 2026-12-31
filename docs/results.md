@@ -4,21 +4,23 @@
 
 - **solved:** attempts solved out of attempts scored. Attempts that failed to run (a grading error, a usage limit on your plan, or an expired login) are retried once and never counted as failures. If some attempts never got a result, the results say INCOMPLETE at the top.
 - **cost:** what the model cost. For your own tools it's an estimate at public list prices; "free" means the model really is free.
-- **per solve:** cost divided by solves, so failed attempts count toward it.
-- **time:** how long a typical attempt took (the median).
+- **per solve:** cost divided by solves, so attempts that failed or crashed count toward it.
+- **time:** how long the model worked on a typical attempt (the median). Installing the project and grading come on top, so a run takes longer than these numbers add up to.
 
 Below the table, model-fit only prints what changes how to read it:
 
-- **Luck.** See the next section.
+- **How much the sample can show.** See the next section.
 - **Changed existing tests.** Some models edit your existing test files, for example to add their own tests. That doesn't count as a failure: model-fit puts the original tests back before grading, so an edit can't earn a pass. It's shown because you may not want it in your code.
 - **Couldn't run and not counted,** with the reason.
 - **Tasks where they differed,** task by task.
 
 `model-fit results <run-id> --details` adds the exact model names, calls, tokens (input, the cached part of it, output, and reasoning), every task, and review flags, such as a command that went to the network.
 
-## Luck
+## Small samples
 
-Models don't solve the same task the same way every time, so some difference between two models is just chance. The line under the table says whether the gaps in your run are bigger than that. The bar is about 1.4 times the noise of one rate (1/√n for n attempts), and higher when more than two models are compared. With 1 attempt per model, any gap could be luck. With 60 (20 tasks × 3 attempts), a gap above about 18 points is more than luck. It tells you how sure the numbers can be, and the choice of model stays yours.
+Models don't solve the same task the same way every time, and you pick the tasks, so both luck and your choice of tasks can cause a gap. When models differ, the line under the table says on how many tasks, and reminds you when the sample is small (under 20 tasks). It gives no "significant" threshold on purpose. Three attempts at one task aren't three independent tests, so more tasks tell you more than more attempts.
+
+An unfinished run gets no such line at all, because the missing attempts could create a gap or hide one.
 
 ## The review page
 

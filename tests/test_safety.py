@@ -147,4 +147,73 @@ patch = (TMP / "p.patch").read_text()
 assert not mark.exists() and "-1\n+2\n" in patch and ".gitattributes" in patch, (mark.exists(), patch)
 hostrun.remove_workspace(ws)
 assert not ws.exists() and not hostrun.git_copy(ws).exists()
-print("safety tests: 7 checks passed")
+
+# 8. A saved OpenRouter key is no permission to send code: `text` shows the material and sends nothing; only --draft does.
+from model_fit import instructions  # noqa: E402
+sent = []
+instructions.draft = lambda mat: sent.append(mat) or {"text": "drafted"}
+instructions.fetch_issue = lambda slug, n: None  # no network
+os.environ["OPENROUTER_API_KEY"] = "dummy"
+r8 = repo("private", {})
+t8 = repotask.build(r8, "HEAD", TMP / "tasks8")
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    assert cli.main(["text", str(t8)]) == 0
+assert sent == [] and "--draft" in out.getvalue() and "OpenRouter" in out.getvalue() and "--- src/a.test.ts" in out.getvalue(), out.getvalue()
+with contextlib.redirect_stdout(io.StringIO()):
+    assert cli.main(["text", str(t8), "--draft"]) == 0
+assert len(sent) == 1
+
+# 9. The grader puts every original file back, whatever the attempt left there (a folder at a test's path swallowed the
+#    original before 0.1.1), and refuses to grade when it can't. Run on the real script with its folders moved to a temp one.
+script = (Path(cli.__file__).parent / "data" / "templates" / "repo" / "test.sh").read_text()
+
+
+def grade(name, attempt, break_it=False):
+    g = TMP / f"grade-{name}"
+    for d in ("logs", "tests/protected/test", "tests/protected_config", "tests/hidden_files/test", "deps/work/test", "app", "tmp"):
+        (g / d).mkdir(parents=True)
+    (g / "tests/protected/test/old.test.ts").write_text("ORIGINAL")
+    (g / "tests/hidden_files/test/new.test.ts").write_text("HIDDEN")
+    (g / "tests/protected_tests.txt").write_text("test/old.test.ts\n" + ("test/missing.test.ts\n" if break_it else ""))
+    (g / "tests/protected_config/vitest.config.ts").write_text("CONFIG")
+    (g / "tests/protected_config.txt").write_text("vitest.config.ts\n")
+    for f in ("still_cmd.sh", "now_cmd.sh"):
+        (g / "tests" / f).write_text('#!/bin/sh\necho "Test Files  1 passed"\n')
+        (g / "tests" / f).chmod(0o755)
+    attempt(g / "app")
+    s = script
+    for a_, b_ in (("/logs/verifier", g / "logs"), ("/tests/", f"{g}/tests/"), ("/deps/work", g / "deps/work"), ("/tmp/", f"{g}/tmp/"), ("/app", g / "app")):
+        s = s.replace(str(a_), str(b_))
+    (g / "test.sh").write_text(s)
+    subprocess.run(["bash", str(g / "test.sh")], capture_output=True, text=True, cwd=g)
+    return g
+
+
+def folder_at_test(app):
+    (app / "test/old.test.ts").mkdir(parents=True)
+    (app / "test/old.test.ts/index.ts").write_text("x")
+    (app / "test/new.test.ts").mkdir()
+    (app / "vitest.config.ts").mkdir()
+
+
+def file_at_folder(app):
+    (app / "test").write_text("not a folder")
+
+
+def link_at_test(app):
+    (app / "test").mkdir()
+    (app / "elsewhere.ts").write_text("mine")
+    (app / "test/old.test.ts").symlink_to("../elsewhere.ts")
+
+
+for name, attempt in (("folder", folder_at_test), ("file", file_at_folder), ("link", link_at_test)):
+    g = grade(name, attempt)
+    w = g / "deps/work"
+    assert not (g / "logs/grader_error.txt").exists(), (name, (g / "logs/grader_error.txt").read_text())
+    assert (w / "test/old.test.ts").is_file() and not (w / "test/old.test.ts").is_symlink() and (w / "test/old.test.ts").read_text() == "ORIGINAL", name
+    assert (w / "test/new.test.ts").read_text() == "HIDDEN" and (w / "vitest.config.ts").read_text() == "CONFIG", name
+    assert (g / "logs/reward.txt").read_text().strip() == "1", name
+g = grade("broken", lambda app: (app / "a.ts").write_text("x"), break_it=True)
+assert "could not put back test/missing.test.ts" in (g / "logs/grader_error.txt").read_text() and not (g / "logs/reward.txt").exists()
+print("safety tests: 9 checks passed")

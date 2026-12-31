@@ -2,9 +2,11 @@
 
 ## OpenRouter models
 
-They're billed to your OpenRouter key. Before a run, `model-fit price` spends one short attempt per paid model on one task and estimates the whole run as that cost × tasks × attempts × 2. If the estimate is over your cap, the run won't start, and during a run model-fit won't start an attempt unless its full per-attempt limit still fits under the cap. An attempt stops once it reaches that limit, so the most a run can go over is the last model call of an attempt. If you interrupt a run, what it already spent still counts when you resume.
+They're billed to your OpenRouter key. Before a run, `model-fit price` spends one short attempt per paid model on one task and estimates the whole run as that cost × tasks × attempts × 2. Pricing is paid from the same cap: with a $0.50 cap and $0.10 spent on pricing, the run gets $0.40. If the estimate is over what's left, the run won't start, and during a run model-fit won't start an attempt unless its full per-attempt limit still fits under the cap. An attempt stops once it reaches that limit, so the most a run can go over is the last model call of an attempt. If you interrupt a run, what it already spent still counts when you resume. When an attempt ends without reporting its cost, model-fit counts it at its full limit until your key's own usage shows what it really cost.
 
-In my runs, one DeepSeek V4.1 Flash 1214 attempt cost from $0.0066 (a demo task, solved quickly) to $0.148 (a hard task where it hit the 100-call limit). Drafting a task description with the same model costs under a cent. After each run, model-fit checks that its own sum matches the change in your key's usage.
+The cost in the results includes attempts that crashed after they were billed. They never count as failures.
+
+In my runs, one DeepSeek V4.1 Flash 1214 attempt cost from $0.0066 (a demo task, solved quickly) to $0.148 (a hard task where it hit the 100-call limit). Drafting a task description with `--draft` costs under a cent. Drafts and the chat are billed separately and don't count toward a plan's cap. After each run, model-fit checks that its own sum matches the change in your key's usage.
 
 ## Your own tools
 

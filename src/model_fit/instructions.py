@@ -2,8 +2,9 @@
 the prompt. A human approves the case. The model that drafts a prompt does so without the diff.").
 
   1. A linked issue opened before the fix: its title and body, verbatim.
-  2. Otherwise a draft by a cheap model (DeepSeek on the user's key, pinned) from the PR's title and description and the
-     test file the fix adds or changes. It never sees the fix's source diff or the commit message.
+  2. Otherwise a draft from the PR's title and description and the test files the fix adds or changes, never the fix's
+     source diff or the commit message. The AI tool driving model-fit writes it, or, only when asked (--draft), a cheap
+     model (DeepSeek on the user's OpenRouter key).
   3. A person approves or edits the text; approval writes instruction.md and marks the task approved, then the seal runs
      again (a draft must not quote a line of the fix).
 GitHub's public API is used without a login (60 requests an hour for public repositories)."""
@@ -19,7 +20,8 @@ from . import keys
 DRAFT_PROMPT = """You write the task text for a coding agent: a bug report as a user of this library would file it.
 Describe what goes wrong and what should happen instead, in the user's terms, with a short example if the material has
 one. Do not describe how to fix it. Do not name internal functions, files, or tests unless the material's own problem
-statement names them. Do not mention that tests exist. 80 to 200 words, plain text, no headings.
+statement names them. Do not mention that tests exist. When the expected behaviour is an exact value, format, or message, give it
+exactly: the agent can't guess it, and it will be checked. 80 to 200 words, plain text, no headings.
 
 Material (the pull request's own description of the problem, and the test that shows the expected behaviour):
 """

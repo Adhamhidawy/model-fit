@@ -14,7 +14,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -35,16 +37,36 @@ def _jsonl(text):
             continue
 
 
+def _lines(cmd: list, feed: str, seconds: float = 30):
+    """Send `feed` to a tool and yield its answer line by line. A tool that says nothing is stopped after `seconds`."""
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    timer = threading.Timer(seconds, _stop, [p])
+    timer.start()
+    try:
+        p.stdin.write(feed)
+        p.stdin.flush()
+        yield from p.stdout
+    except BrokenPipeError:
+        pass
+    finally:
+        timer.cancel()
+        _stop(p)
+
+
+def _stop(p):
+    """The tool and anything it started (a shell wrapper's child keeps the pipe open)."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        p.kill()
+
+
 def claude_models() -> list:
     feed = '{"type":"control_request","request_id":"mf","request":{"subtype":"initialize"}}\n'
-    p = subprocess.Popen(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                          "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    p.stdin.write(feed)
-    p.stdin.flush()
+    cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                          "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"]
     out = []
-    deadline = time.time() + 30
-    for line in p.stdout:
+    for line in _lines(cmd, feed):
         e = next(_jsonl(line), None)
         if e and e.get("type") == "control_response":
             for m in ((e.get("response") or {}).get("response") or {}).get("models") or []:
@@ -58,9 +80,6 @@ def claude_models() -> list:
                     mid = f"claude-{f.group(1).lower()}-{f.group(2)}" + (f"-{f.group(3)}" if f.group(3) else "")
                 out.append({"id": mid, "label": label, "efforts": m.get("supportedEffortLevels") or ["default"]})
             break
-        if time.time() > deadline:
-            break
-    p.kill()
     seen, uniq = set(), []
     for m in out:
         if m["id"] not in seen:
@@ -72,21 +91,14 @@ def claude_models() -> list:
 def codex_models() -> list:
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "model-fit", "version": "0"}}},
             {"jsonrpc": "2.0", "method": "initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {}}]
-    p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    p.stdin.write("".join(json.dumps(m) + "\n" for m in msgs))
-    p.stdin.flush()
     out = []
-    deadline = time.time() + 30
-    for line in p.stdout:
+    for line in _lines(["codex", "app-server"], "".join(json.dumps(m) + "\n" for m in msgs)):
         e = next(_jsonl(line), None)
         if e and e.get("id") == 2:
             for m in (e.get("result") or {}).get("data") or []:
                 eff = [x["reasoningEffort"] for x in m.get("supportedReasoningEfforts") or [] if x.get("reasoningEffort") not in SKIP_CODEX_EFFORTS]
                 out.append({"id": m.get("id") or m.get("model"), "label": m.get("displayName") or m.get("id"), "efforts": eff or ["default"]})
             break
-        if time.time() > deadline:
-            break
-    p.kill()
     return out
 
 

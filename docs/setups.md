@@ -26,9 +26,29 @@ Ten models also have short names, such as `deepseek-1214@high`, from when I chec
 model-fit itself needs Docker, the network, and its own folder (`~/.model-fit`), so the tool driving it has to let model-fit's commands run outside any sandbox:
 
 - **Claude Code:** the model-fit commands pre-approve only `model-fit doctor`, `models`, `mine`, and `results`, which are free and change nothing in your project. Everything else asks you, including pricing and running.
-- **Codex:** its default sandbox blocks model-fit. In my tests I started Codex with `--dangerously-bypass-approvals-and-sandbox` and asked it to run only model-fit commands; weigh that before you do the same.
+- **Codex:** its sandbox blocks model-fit, so Codex asks before it runs a model-fit command outside it. Approve those one at a time. To skip the question for the free commands only, put this in `~/.codex/rules/default.rules` ([Codex's docs on rules](https://learn.chatgpt.com/codex/agent-configuration/rules)):
+
+  ```python
+  prefix_rule(pattern = ["model-fit", ["doctor", "models", "mine", "results"]], decision = "allow")
+  ```
+
+  `model-fit price` and `model-fit run` don't match it, so they still ask. I don't recommend starting Codex with its sandbox and approvals turned off.
 - **OpenCode:** it has no sandbox, and its default permissions allow shell commands, so it won't show a prompt before a paid run. model-fit's skill tells it to ask you first, and the plan's cap is the hard limit on OpenRouter spending.
-- **Antigravity:** allow `command(model-fit*)` in its permissions. In my test it first ran model-fit inside its terminal sandbox, which failed, then reran it outside the sandbox, which worked.
+- **Antigravity:** its terminal sandbox blocks model-fit too. When it asks to run a command outside the sandbox, approve that one command. To skip the question for free commands, allow them by name in its [permissions](https://antigravity.google/docs/permissions/), for example `command(model-fit doctor)` and `command(model-fit results)`.
+
+If your tool can't run a command at all, run it in a normal terminal window and paste the output back.
+
+## Updating the plugin
+
+`uv tool upgrade model-fit` updates the command, and `model-fit install` refreshes the plugin it added to your tools. If you added the plugin from GitHub instead:
+
+- **Claude Code:** `claude plugin marketplace update model-fit`, then `claude plugin update model-fit@model-fit`
+- **Codex:** `codex plugin marketplace upgrade`, then `codex plugin add model-fit@model-fit`
+- **Antigravity:** run the same `agy plugin install` line again
+
+`model-fit install` never replaces a file it didn't write. It does replace its own files, so keep your changes somewhere else.
+
+Tasks you built with an older version keep that version's grader. Build and gate them again after an update that changes grading; the [release notes](https://github.com/Adhamhidawy/model-fit/releases) say when.
 
 ## How your own tools' models run
 

@@ -101,6 +101,11 @@ def install(tools=None) -> dict:
     found = detect.detect()
     chosen = tools or [t for t in detect.TOOLS if (found.get(t) or {}).get("installed")]
     done = json.loads(manifest_path().read_text()) if manifest_path().exists() else {}
+    theirs = [str(p) for tool in chosen for p, text in files_for(tool).items()
+              if p.exists() and str(p) not in done.get(tool, []) and p.read_text(errors="ignore") != text]
+    if theirs:  # checked before anything is written
+        raise SystemExit("model-fit didn't write these files, so it won't replace them:\n  " + "\n  ".join(theirs)
+                         + "\nMove or rename them, then run model-fit install again.")
     for tool in chosen:
         written = []
         for path, text in files_for(tool).items():

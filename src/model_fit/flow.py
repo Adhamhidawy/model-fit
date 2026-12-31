@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import decision, paths, plan, registry, report, results, runner
 from .classify import MINI_VERSION
+from .review import GATED, content_hash
 
 
 def task_ok(task: Path) -> str | None:
@@ -19,8 +20,11 @@ def task_ok(task: Path) -> str | None:
         return "its instruction is still pending approval"
     if "model-fit commit replay" in toml:
         g = task / "gate.json"
-        if not g.exists() or not json.loads(g.read_text()).get("admitted"):
+        rec = json.loads(g.read_text()) if g.exists() else {}
+        if not rec.get("admitted"):
             return "it has not passed the gate (model-fit gate)"
+        if rec.get("content") and rec["content"] != content_hash(task, GATED):
+            return "its tests or code changed after it passed the gate (run model-fit gate again)"
     return None
 
 
@@ -34,7 +38,16 @@ def init(out: Path, models: list[str], tasks_root: Path, tasks: list[str], cap_u
     bad = {t: why for t in tasks for why in [task_ok(tasks_root / t)] if why}
     if bad:
         raise SystemExit("not usable yet: " + "; ".join(f"{t}: {w}" for t, w in bad.items()))
-    return decision.write(out, models, tasks, cap_usd=cap_usd, tasks_root=str(tasks_root), attempts=attempts)
+    return decision.write(out, models, tasks, cap_usd=cap_usd, tasks_root=str(tasks_root), attempts=attempts,
+                          task_hashes={t: content_hash(tasks_root / t) for t in tasks})
+
+
+def check_tasks(d: dict):
+    """Refuse a plan whose tasks were edited after it was sealed."""
+    root, sealed = Path(d["tasks_root"]), d.get("task_hashes") or {}
+    changed = [t for t, h in sealed.items() if not (root / t).is_dir() or content_hash(root / t) != h]
+    if changed:
+        raise SystemExit(f"changed or gone since this plan was written: {', '.join(changed)}. Check the task, then write a new plan (model-fit init).")
 
 
 def _decision_hash(path: Path) -> str:
@@ -43,6 +56,7 @@ def _decision_hash(path: Path) -> str:
 
 def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict:
     d = decision.read(decision_path)
+    check_tasks(d)
     arms = list(d["models"])
     paid = [a for a in arms if registry.resolve(a)["kind"] == "openrouter"]
     if not paid:
@@ -50,17 +64,24 @@ def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict
         return {"decision_sha256": _decision_hash(decision_path), "projection": None}
     task = smoke_task or d["tasks"][0]
     costs = {a: None for a in arms if a not in paid}
+    already = priced_so_far(decision_path)
     if paid:
+        left = round(d["cap_usd"] - already, 6)
+        if left <= 0:
+            raise SystemExit(f"pricing this plan already cost ${already:.2f}, its whole ${d['cap_usd']:.2f} cap: write a new plan with a higher cap")
         run_id = "price-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         out = paths.runs_dir() / run_id
-        lim = smoke_limit(d["cap_usd"], len(paid))
+        lim = smoke_limit(left, len(paid))
         # Each smoke attempt is stopped at `lim`, so that is what the runner reserves for it: a flat $0.50 used to
         # block the rerun of a failed smoke attempt under a 50-cent cap.
         runner.main(["price", "--run-id", run_id, "--out", str(out), "--arms", ",".join(paid), "--tasks", task,
-                     "--tasks-root", d["tasks_root"], "--attempts", "1", "--cap", str(d["cap_usd"]),
+                     "--tasks-root", d["tasks_root"], "--attempts", "1", "--cap", str(left),
                      "--high-end", ",".join(f"{a}={lim}" for a in paid), "--concurrency", "2",
                      "--attempt-cost-limit", str(lim)])
         rows = report.load(out / "results.jsonl")
+        # What pricing cost comes off the plan's cap, also when pricing fails and is tried again.
+        already = round(already + sum(r.get("cost_billed") or 0 for r in rows + report.load(out / "errors.jsonl")), 6)
+        spent_path(decision_path).write_text(json.dumps({"decision_sha256": _decision_hash(decision_path), "spent_usd": already}) + "\n")
         costs.update(plan.smoke_costs_from_rows(rows))
         missing = [a for a in paid if a not in costs]
         if missing:
@@ -68,11 +89,26 @@ def price(decision_path: Path, smoke_task: str | None = None, log=print) -> dict
                              + "".join(f"\n  {why}" for why in failure_reasons(out, missing)) + f"\nsee {out}")
     proj = plan.project(costs, n_tasks=len(d["tasks"]), attempts=d["attempts"])
     rec = {"decision_sha256": _decision_hash(decision_path), "smoke_task": task, "smoke_cost": costs, "projection": proj,
-           "high_end": plan.high_end(costs), "priced_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+           "spent_usd": already, "high_end": plan.high_end(costs), "priced_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     log("\n".join([plan.describe(proj), *own_plan_lines(d)]))
-    plan.check_cap(proj, d["cap_usd"])
+    if already:
+        log(f"  pricing itself cost {results.money(already)}, which leaves ${max(d['cap_usd'] - already, 0):.2f} of the ${d['cap_usd']:.2f} cap")
+    plan.check_cap(proj, d["cap_usd"], already)
     Path(decision_path).with_suffix(".price.json").write_text(json.dumps(rec, indent=2) + "\n")
     return rec
+
+
+def spent_path(plan_path: Path) -> Path:
+    return Path(plan_path).with_suffix(".spent.json")
+
+
+def priced_so_far(plan_path: Path) -> float:
+    """Dollars already spent on pricing this exact plan."""
+    try:
+        d = json.loads(spent_path(plan_path).read_text())
+    except (OSError, ValueError):
+        return 0.0
+    return d.get("spent_usd", 0.0) if d.get("decision_sha256") == _decision_hash(plan_path) else 0.0
 
 
 def own_plan_lines(d: dict) -> list:
@@ -82,7 +118,7 @@ def own_plan_lines(d: dict) -> list:
     for tool, name in registry.TOOL_NAMES.items():
         mine = [a for a, s in arms.items() if s.get("harness") == tool]
         if mine:
-            out.append(f"  {name}: {n * len(mine)} attempts on your plan ({', '.join(registry.label(a).rsplit(' (', 1)[0] for a in mine)})")
+            out.append(f"  {name}: {results.plural(n * len(mine), 'attempt')} on your plan ({', '.join(registry.label(a).rsplit(' (', 1)[0] for a in mine)})")
     if any(s.get("harness") == "opencode" for s in arms.values()):
         out.append("  Note: OpenCode has no sandbox. Rules block plain reads outside the task and downloads, but not every way around them.")
     if any(s.get("harness") == "agy" for s in arms.values()):
@@ -136,6 +172,7 @@ def pins_for(arms, manifest) -> dict:
 
 def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=print, resume: bool = False) -> dict:
     d = decision.read(plan_path)
+    check_tasks(d)
     arms = list(d["models"])
     pr_path = Path(plan_path).with_suffix(".price.json")
     if all(registry.resolve(a)["kind"] == "host" for a in arms):  # nothing is billed per call: no price, no cap
@@ -146,13 +183,14 @@ def run(plan_path: Path, run_id: str | None = None, concurrency: int = 2, log=pr
         pr = json.loads(pr_path.read_text())
         if pr["decision_sha256"] != _decision_hash(plan_path):
             raise SystemExit("the price was made for a different plan file: price again")
-        cap, limit = d["cap_usd"], attempt_limit(pr["high_end"], d["cap_usd"], pr["projection"]["total"])
+        cap = round(d["cap_usd"] - priced_so_far(plan_path), 6)
+        limit = attempt_limit(pr["high_end"], cap, pr["projection"]["total"])
     run_id = run_id or datetime.now(timezone.utc).strftime("run-%Y%m%d-%H%M%S")
     out = paths.runs_dir() / run_id
     if resume and not (out / "manifest.json").exists():
         raise SystemExit(f"nothing to resume: no run at {out}")
     argv = (["run", "--run-id", run_id, "--out", str(out), "--arms", ",".join(arms), "--tasks", ",".join(d["tasks"]),
-                 "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(cap),
+                 "--tasks-root", d["tasks_root"], "--attempts", str(d["attempts"]), "--cap", str(cap), "--priced", str(priced_so_far(plan_path)),
                  "--high-end", ",".join(f"{a}={pr['high_end'].get(a, 0.5)}" for a in arms),
                  "--attempt-cost-limit", str(limit),
                  "--concurrency", str(concurrency)] + (["--resume"] if resume else []))

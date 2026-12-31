@@ -230,5 +230,48 @@ except SystemExit as ex:
     assert "No attempt was started" in str(ex) and "pnpm said no" in str(ex) and calls["n"] == 0 and not (TMP / "t15").exists(), ex
 runner.is_host_arm = real
 
+# 16. A resumed run is the run that was started: an edited task is refused, and so are changed model settings.
+pack16 = TMP / "pack16"
+shutil.copytree(PACK / "web-01-exact-payment-status", pack16 / "web-01-exact-payment-status")
+two = ["--arms", "arm-a", "--tasks", "web-01-exact-payment-status", "--tasks-root", str(pack16), "--high-end", "arm-a=1.0", "--attempts", "2", "--concurrency", "1", "--cap", "50"]
+runner.run_one = fake_factory([{}])
+STATE.update(key_before=0.0, key_after=2.0)
+runner.main(["x", "--run-id", "t16", "--out", str(TMP / "t16")] + two)
+f16 = TMP / "t16" / "results.jsonl"
+f16.write_text(f16.read_text().splitlines()[0] + "\n")
+text16 = pack16 / "web-01-exact-payment-status" / "instruction.md"
+orig = text16.read_text()
+text16.write_text(orig + "\nedited\n")
+calls = {"n": 0}
+runner.run_one = counting
+try:
+    runner.main(["x", "--run-id", "t16", "--out", str(TMP / "t16"), "--resume"] + two)
+    raise AssertionError("a changed task was accepted on resume")
+except SystemExit as ex:
+    assert "task web-01-exact-payment-status changed since it started" in str(ex) and calls["n"] == 0, ex
+text16.write_text(orig)
+(pack16 / "web-01-exact-payment-status" / "gate.json").write_text("{}")  # gating it again is not a change
+runner.main(["x", "--run-id", "t16", "--out", str(TMP / "t16"), "--resume"] + two)
+assert calls["n"] == 1, calls
+
+# 17. An attempt whose cost is unknown counts at its full limit ($5) until the key says what it cost. Cap $8: after one
+#     such attempt, $5 held + $5 for the next > $8, so nothing starts until the key reports $1 -> 1 + 5 <= 8 and it goes on.
+runner.SETTLE_S = 0.2
+blind = lambda e, run_id, out: {"arm": e["arm"], "task": e["task"], "attempt": e["attempt"], "seq": e["seq"], "scored": True, "solved": True,
+                                "class": "solved", "cost_billed": None, "flags": [{"cost_unknown": "no price"}]}
+cell = ["--arms", "arm-a", "--tasks", "web-01-exact-payment-status", "--tasks-root", str(PACK), "--high-end", "arm-a=1.0", "--concurrency", "1", "--cap", "8"]
+usage = iter([0.0, 1.0, 1.0, 1.0, 1.0])
+runner.key_usage, real_usage = (lambda: next(usage)), runner.key_usage
+runner.run_one = blind
+runner.main(["x", "--run-id", "t17", "--out", str(TMP / "t17"), "--attempts", "2"] + cell)
+assert len(rows("t17", "results.jsonl")) == 2, rows("t17", "results.jsonl")
+usage = iter([0.0] + [4.0] * 9)  # the key reports $4: 4 + 5 > 8, so the second attempt must not start
+fin = runner.main(["x", "--run-id", "t18", "--out", str(TMP / "t18"), "--attempts", "2"] + cell)
+assert len(rows("t18", "results.jsonl")) == 1 and fin["stopped"], fin
+usage = iter([0.0] * 10)  # the key reports nothing new: the cost stays unknown, so the run stops and says why
+runner.main(["x", "--run-id", "t19", "--out", str(TMP / "t19"), "--attempts", "2"] + cell)
+assert len(rows("t19", "results.jsonl")) == 1 and "hasn't reported" in (TMP / "t19" / "stops.jsonl").read_text()
+runner.key_usage = real_usage
+
 shutil.rmtree(TMP, ignore_errors=True)
-print("runner tests: 15 scenarios passed")
+print("runner tests: 17 scenarios passed")

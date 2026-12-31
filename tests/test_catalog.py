@@ -96,6 +96,12 @@ assert detect.detect()["agy"]["models"][0]["id"] == "gemini-4-neon-high"
 agy("gemini-5-neon-high")
 assert detect.detect()["agy"]["models"][0]["id"] == "gemini-5-neon-high", "a stale list survived an update"
 
+#    A tool that never answers is stopped at the time limit, with whatever it started.
+(bin_ / "slow").write_text("#!/bin/sh\nsleep 30\n")
+(bin_ / "slow").chmod(0o755)
+t0 = time.time()
+assert list(detect._lines([str(bin_ / "slow")], "hi\n", seconds=0.5)) == [] and time.time() - t0 < 5
+
 # 5. OpenRouter names: the listed efforts, the dated name sent, the maker's own endpoint, the model's own output limit.
 s = registry.resolve("or.anthropic/claude-opus-5.6@high")
 assert (s["id"], s["effort"], s["provider"], s["price_id"]) == ("anthropic/claude-opus-5.6-20261221", "high", "anthropic", "anthropic/claude-opus-5.6"), s

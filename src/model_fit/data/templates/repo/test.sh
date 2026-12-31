@@ -34,13 +34,27 @@ rsync -a --delete --exclude node_modules --exclude .git --exclude dist --exclude
   --exclude '/.pnp.*' --exclude /.yarn/cache --exclude /.yarn/unplugged --exclude /.yarn/install-state.gz /app/ $W/ || {
   echo "could not lay the agent's tree over the install" > $V/grader_error.txt; exit 1; }
 # Grading always uses the repo's original tests and test configuration.
-while IFS= read -r f; do [ -n "$f" ] && mkdir -p "$W/$(dirname "$f")" && cp "/tests/protected/$f" "$W/$f"; done < /tests/protected_tests.txt
-while IFS= read -r f; do [ -n "$f" ] && rm -f "$W/$f"; done < /tmp/added_tests.txt
+# put <original> <its path in the repo>: whatever the attempt left at that path goes first (a folder there would swallow
+# the file, and a link would send it elsewhere), and the copy is compared. A test that can't be put back is a grader
+# error: the attempt is never graded without it.
+put() {
+  local d; d=$(dirname "$2")
+  while [ "$d" != . ] && [ "$d" != / ]; do
+    if [ -L "$W/$d" ] || { [ -e "$W/$d" ] && [ ! -d "$W/$d" ]; }; then rm -f "$W/$d"; fi
+    d=$(dirname "$d")
+  done
+  rm -rf "${W:?}/$2"
+  if ! { mkdir -p "$W/$(dirname "$2")" && cp -P "$1" "$W/$2" && { [ -L "$1" ] || cmp -s "$1" "$W/$2"; }; }; then
+    echo "could not put back $2" > $V/grader_error.txt; exit 1
+  fi
+}
+while IFS= read -r f; do if [ -n "$f" ]; then put "/tests/protected/$f" "$f"; fi; done < /tests/protected_tests.txt
+while IFS= read -r f; do [ -n "$f" ] && [ -f "$W/$f" ] && rm -f "$W/$f"; done < /tmp/added_tests.txt
 : > $V/config_edits.diff; echo 0 > $V/config_changed.txt
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   if ! diff "/tests/protected_config/$f" "$W/$f" >> $V/config_edits.diff 2>&1; then echo 1 > $V/config_changed.txt; fi
-  cp "/tests/protected_config/$f" "$W/$f"
+  put "/tests/protected_config/$f" "$f"
 done < /tests/protected_config.txt
 
 export CI=1   # not NO_COLOR: some repos test their own color detection
@@ -68,7 +82,8 @@ if [ $STILL -ne 0 ]; then
   fi
 fi
 
-cp -r /tests/hidden_files/. $W/
+(cd /tests/hidden_files && find . \( -type f -o -type l \)) | sed 's|^\./||' > /tmp/hidden_files.txt
+while IFS= read -r f; do put "/tests/hidden_files/$f" "$f"; done < /tmp/hidden_files.txt
 /tests/now_cmd.sh > $V/now_pass.log 2>&1; NOW=$?
 if ! runner_ok $NOW $V/now_pass.log; then echo "test runner crashed (now group, exit $NOW)" > $V/grader_error.txt; exit 1; fi
 

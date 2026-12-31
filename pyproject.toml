@@ -1,6 +1,6 @@
 [project]
 name = "model-fit"
-version = "0.1.0"
+version = "0.1.1"
 description = "Compare coding models, effort levels, and coding agents on your own repository."
 requires-python = ">=3.12"
 authors = [{ name = "Adham Khaled" }]

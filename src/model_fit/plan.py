@@ -18,10 +18,10 @@ def project(smoke_cost: dict, n_tasks: int, attempts: int, margin: float = MARGI
             "margin": margin, "unpriced_subscription_arms": unpriced}
 
 
-def check_cap(projection: dict, cap: float):
-    if projection["total"] > cap:
+def check_cap(projection: dict, cap: float, priced: float = 0.0):
+    if projection["total"] > cap - priced:
         raise SystemExit(f"projected ${projection['total']:.2f} (with a {projection['margin']:g}x margin) is past the "
-                         f"${cap:.2f} cap: use fewer tasks, attempts, or models, or write a new plan with a higher cap")
+                         f"${cap:.2f} cap" + (f" (${priced:.2f} of it went on pricing)" if priced else "") + ": use fewer tasks, attempts, or models, or write a new plan with a higher cap")
     return True
 
 

@@ -16,7 +16,8 @@ Writes, in DIR (append-only):
 Harbor job folders go in DIR/jobs/.
 
 Stop rules: before a paid episode starts, spend plus the per-attempt limit for it and for every running paid episode
-must stay within the cap (an attempt stops at its limit, give or take its last model call); any $0-cost empty call; any record that fails the cost
+must stay within the cap (an attempt stops at its limit, give or take its last model call). An attempt whose cost is
+unknown counts at its full limit until the key's own usage shows what it cost; any $0-cost empty call; any record that fails the cost
 check; a served provider or model off its pin; a version off its pin; the instruction missing from the prompt;
 a missing price sheet; attempts that could not run or be graded above 10% after at least 10 in this session. When a stop fires, episodes
 already running are finished and recorded. At the end, OpenRouter's reported key usage must match the rows within
@@ -34,14 +35,17 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__, estimate, hostrun, keys, openrouter, paths, registry
 from .classify import MINI_VERSION, classify, trial_dirs
+from .review import content_hash
 
 HARBOR_VERSION = "0.28.0"
+SETTLE_S = 180  # OpenRouter's usage figure for a key can trail the calls by minutes (over 80 s seen 2026-12-31)
 HEARTBEAT_S = 60  # a "still working" line this often while episodes run, so a long first image build is not silent
 DEFAULT_ATTEMPT_COST_LIMIT = 5.0  # per-attempt stop, passed to mini-swe-agent
 RETRY_ATTEMPTS = "3"              # mini-swe-agent retries per model call (its default is 10)
@@ -49,7 +53,7 @@ SETUP_TIMEOUT_MULTIPLIER = 2.5    # Harbor's 360 s agent-setup limit -> 900 s
 STOP_FLAGS = {"stop_zero_cost_empty", "cost_check_failed", "provider_or_model_mismatch", "version_mismatch",
               "instruction_missing", "price_sheet_missing"}
 FLAGS = {"--run-id", "--out", "--arms", "--tasks", "--tasks-root", "--attempts", "--cap", "--high-end",
-         "--first-attempt", "--seed", "--concurrency", "--label", "--stop-at", "--attempt-cost-limit"}
+         "--first-attempt", "--seed", "--concurrency", "--label", "--stop-at", "--attempt-cost-limit", "--priced"}
 BOOL_FLAGS = {"--resume"}
 LOCK = threading.Lock()
 STATE = {"tasks_root": None, "key": None, "attempt_cost_limit": DEFAULT_ATTEMPT_COST_LIMIT, "offline_prices": False}
@@ -212,6 +216,22 @@ def parse(argv):
     return a
 
 
+def same_inputs(manifest: dict, arms: list, tasks: list, run_id: str):
+    """A continued run must be the run that was started: the same task contents and model settings. A tool that updated
+    itself is allowed (Claude Code does so on its own) but said out loud, and the results name both versions."""
+    was = manifest.get("task_content") or {}
+    changed = [f"task {t}" for t in tasks if t in was and was[t] != content_hash(STATE["tasks_root"] / t)]
+    changed += [f"the settings of {arm}" for arm in arms
+                if manifest["arm_configs"][arm]["sha256"] != hashlib.sha256(paths.arm_config(arm).read_bytes()).hexdigest()[:16]]
+    if changed:
+        raise SystemExit(f"Can't continue {run_id}: {', '.join(changed)} changed since it started, so old and new attempts wouldn't "
+                         "be comparable. Start a new run instead (leave out --resume and --run-id).")
+    now_v = host_cli_versions(arms)
+    for tool, v in (manifest.get("host_clis") or {}).items():
+        if now_v.get(tool) and now_v[tool] != v:
+            print(f"[{run_id}] note: {tool} was {v} when this run started and is {now_v[tool]} now", file=sys.stderr)
+
+
 def main(argv):
     a = parse(argv)
     run_id, out = a["--run-id"], Path(a["--out"]).resolve()
@@ -285,6 +305,8 @@ def main(argv):
                             for arm in arms},
             "tasks_root": str(STATE["tasks_root"]),
             "tasks": {t: sha_tree(STATE["tasks_root"] / t) for t in tasks},
+            "task_content": {t: content_hash(STATE["tasks_root"] / t) for t in tasks},
+            "priced_usd": float(a.get("--priced", 0)),
             "price_sheets": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()[:16]
                              for d in paths.prices_dirs() if d.exists() for p in sorted(d.glob("*.json"))},
             "key_source": keys.get_key()[1] if openrouter_arms else "not needed (native-login arms only)",
@@ -298,6 +320,7 @@ def main(argv):
         manifest = json.loads((out / "manifest.json").read_text())
         if manifest["schedule"] != schedule:
             raise SystemExit("--resume with different arms, tasks, attempts, or seed than the manifest")
+        same_inputs(manifest, arms, tasks, run_id)
 
     done_rows = load(results) + load(errors)
     spent = sum(r.get("cost_billed") or 0 for r in done_rows)
@@ -309,11 +332,12 @@ def main(argv):
     finished = {(r["arm"], r["task"], r["attempt"]) for r in load(results)}
     # A resumed run starts its error count again: what failed before is tried again, and old errors don't stop it.
     err_count = {}
+    held = []  # (when, dollars): attempts whose cost is unknown count at their full limit until the key's usage says more
     queue = [e for e in schedule if (e["arm"], e["task"], e["attempt"]) not in finished]
     done, tried, n_err = len(done_rows), 0, 0
     stopped = threading.Event()
     print(f"[{run_id}] {len(queue)} of {len(schedule)} attempts to run, "
-          + (f"cap ${cap:g}, spent so far ${spent:.4f}" if openrouter_arms else "all on your own plans"), file=sys.stderr)
+          + (f"cap ${cap:.2f}, spent so far ${spent:.4f}" if openrouter_arms else "all on your own plans"), file=sys.stderr)
 
     def stop(reason):
         append(stops, {"at": now(), "reason": reason, "spent_usd": round(spent, 6), "done": done})
@@ -331,6 +355,8 @@ def main(argv):
         if stopped.is_set():
             row.setdefault("flags", []).append({"finished_after_stop": True})
         spent += row.get("cost_billed") or 0.0
+        if entry["arm"] in openrouter_arms and (row.get("cost_billed") is None or any("cost_unknown" in f for f in row.get("flags", []))):
+            held.append((time.time(), max(0.0, limit - (row.get("cost_billed") or 0.0))))
         done += 1
         tried += 1
         if row["scored"]:
@@ -370,14 +396,33 @@ def main(argv):
     def reserve(entry):
         return 0.0 if entry["arm"] not in openrouter_arms else limit
 
+    def settle():
+        """Replace held amounts with what the key was really billed. Only a figure above the spend already known shows
+        that OpenRouter has counted the attempt; an older one would hide it."""
+        nonlocal spent
+        before = manifest.get("key_usage_before_usd")
+        if held and time.time() - held[-1][0] >= SETTLE_S and before is not None:
+            used = key_usage()
+            if used is not None and used - before > spent + 1e-9:
+                spent = used - before
+                held.clear()
+
     built, loop_start = {}, datetime.now(timezone.utc)
     with ThreadPoolExecutor(max_workers=conc) as pool:
         running = {}
         while (queue or running) and not stopped.is_set():
             while queue and len(running) < conc and not stopped.is_set() and not past_stop_time():
                 nxt = queue[0]
-                if reserve(nxt) and spent + sum(map(reserve, running.values())) + reserve(nxt) > cap + 1e-9:
-                    if not running:
+                if reserve(nxt):
+                    settle()
+                if reserve(nxt) and spent + sum(x for _, x in held) + sum(map(reserve, running.values())) + reserve(nxt) > cap + 1e-9:
+                    if not running and held and time.time() - held[-1][0] < SETTLE_S:
+                        print(f"[{run_id}] waiting for OpenRouter to report what the last attempt cost (up to 3 minutes)", file=sys.stderr, flush=True)
+                        time.sleep(max(0.0, SETTLE_S - (time.time() - held[-1][0])))
+                        continue
+                    if not running and held:
+                        stop("OpenRouter hasn't reported what an attempt cost, so the cap can't be checked. Continue later with --resume")
+                    elif not running:
                         stop(f"the next attempt ({nxt['arm']}) could pass the ${cap:g} cap: ${spent:.4f} spent, and one "
                              f"attempt may cost up to ${limit:g}")
                     break
@@ -404,6 +449,7 @@ def main(argv):
     unknown = [r for r in load(results) + load(errors) if any("cost_unknown" in f for f in r.get("flags", []))]
     before = manifest.get("key_usage_before_usd")
     if openrouter_arms:
+        print(f"[{run_id}] checking the cost against your key's usage; OpenRouter can take up to 3 minutes to report it", file=sys.stderr, flush=True)
         after = settled_key_usage((before or 0) + rows_spent) if before is not None else key_usage()
         delta = (after - before) if (after is not None and before is not None) else None
         ok = delta is not None and abs(delta - rows_spent) <= max(0.05, 0.02 * rows_spent)

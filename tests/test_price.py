@@ -118,4 +118,62 @@ d["plan"]["cap_usd"] = 50.0
 dec2.write_text(json.dumps(d))
 refused(lambda: flow.price(dec2, log=lambda m: None), "edited after it was sealed")
 
-print("price tests: 7 checks passed")
+# 8. Pricing is paid from the plan's own cap: $2.00 with $0.40 spent on pricing leaves $1.60 for the run; pricing again
+#    adds up, also after a failure; another plan starts from zero.
+dec3 = HOME / "d3.json"
+flow.init(dec3, ["deepseek-1214@high"], paths.packs_dir() / "demo", ["web-01-exact-payment-status"], cap_usd=2.0, attempts=1)
+got = {}
+
+
+def cheap(argv):
+    got[argv[0]] = {k: argv[argv.index(k) + 1] for k in ("--cap",)} | ({"--priced": argv[argv.index("--priced") + 1]} if "--priced" in argv else {})
+    if argv[0] == "run":
+        raise KeyboardInterrupt
+    costly(argv)
+
+
+flow.runner.main = cheap
+said = []
+flow.price(dec3, log=said.append)
+assert "pricing itself cost $0.40, which leaves $1.60" in "\n".join(said), said
+refused(lambda: flow.run(dec3, run_id="r10", log=lambda m: None), "--resume")
+assert got["price"]["--cap"] == "2.0" and got["run"] == {"--cap": "1.6", "--priced": "0.4"}, got
+
+
+def fails(argv):
+    assert argv[argv.index("--cap") + 1] == "1.6", "pricing again got the whole cap"
+    out = Path(argv[argv.index("--out") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.jsonl").unlink(missing_ok=True)  # the same second gives the same folder name here
+    (out / "errors.jsonl").write_text(json.dumps({"arm": "deepseek-1214@high", "task": "web-01-exact-payment-status", "scored": False,
+                                                  "cost_billed": 0.25, "class": "infra_error", "flags": []}) + "\n")
+
+
+flow.runner.main = fails
+refused(lambda: flow.price(dec3, log=lambda m: None), "no scored row")
+assert flow.priced_so_far(dec3) == 0.65, flow.priced_so_far(dec3)
+flow.init(dec3, ["deepseek-1214@high"], paths.packs_dir() / "demo", ["web-01-exact-payment-status"], cap_usd=3.0, attempts=1)
+assert flow.priced_so_far(dec3) == 0.0  # a new plan in the same file
+
+# 9. A plan is for the tasks as they were: an edited task is refused before pricing and before the run; a gate pass is for
+#    the tests and code it checked.
+import shutil  # noqa: E402
+own = HOME / "own"
+shutil.copytree(paths.packs_dir() / "demo" / "web-02-yearly-numbering", own / "web-02-yearly-numbering")
+dec4 = HOME / "d4.json"
+flow.init(dec4, ["claude-code.claude-haiku-5-5@low"], own, ["web-02-yearly-numbering"], attempts=1)
+text = own / "web-02-yearly-numbering" / "instruction.md"
+text.write_text(text.read_text() + "\nOne more hint.\n")
+refused(lambda: flow.run(dec4, log=lambda m: None), "changed or gone since this plan was written: web-02-yearly-numbering")
+refused(lambda: flow.price(dec4, log=lambda m: None), "changed or gone")
+toml = own / "web-02-yearly-numbering" / "task.toml"
+toml.write_text(toml.read_text() + "\n# model-fit commit replay\n")
+gate = own / "web-02-yearly-numbering" / "gate.json"
+gate.write_text(json.dumps({"admitted": True, "content": flow.content_hash(own / "web-02-yearly-numbering", flow.GATED)}))
+assert flow.task_ok(own / "web-02-yearly-numbering") is None
+text.write_text("New approved text.\n")
+assert flow.task_ok(own / "web-02-yearly-numbering") is None  # the gate never reads the text
+(own / "web-02-yearly-numbering" / "tests" / "extra.txt").write_text("x")
+assert "after it passed the gate" in flow.task_ok(own / "web-02-yearly-numbering")
+
+print("price tests: 9 checks passed")

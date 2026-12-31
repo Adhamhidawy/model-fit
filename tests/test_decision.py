@@ -36,4 +36,8 @@ try:
     decision.read(old); raise AssertionError("an old decision file was read as a plan")
 except SystemExit as e:
     assert "not a model-fit plan file" in str(e)
-print("plan tests: 3 checks passed")
+
+# 4. A plan holds its tasks' contents; one from before 0.1.1 has none and still reads.
+decision.write(p2 := p.with_name("b.json"), ["a"], ["t1"], tasks_root="/x", task_hashes={"t1": "abc"})
+assert decision.read(p2)["task_hashes"] == {"t1": "abc"}
+print("plan tests: 4 checks passed")

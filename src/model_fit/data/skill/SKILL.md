@@ -42,16 +42,19 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
   is no key, tell them to run `model-fit auth` in their own terminal (it asks with a hidden prompt).
 - **Hidden material:** never open anything under `~/.model-fit/tasks/*/tests`, `*/solution`, or `*/wrong-solutions`,
   and never open a run's `review.html`. They hold the hidden tests and the fixes; the review page is for the person.
-- **Task text:** never read a commit's diff or message to describe a task. Use `model-fit text <task-folder>`. It uses
-  the linked GitHub issue word for word, or a cheap model drafts from the pull request's description and the tests. If
-  there is no OpenRouter key, it prints that same material instead: draft a short task description from it yourself,
-  save it to a file, and show it to the person. Either way, get their OK (or their edit) before approving.
+- **Task text:** never read a commit's diff or message to describe a task. `model-fit text <task-folder>` gives the linked
+  GitHub issue word for word, or prints the pull request's description and the new tests: draft a short description from
+  that yourself, save it to a file, and show it to the person. When the tests check an exact value, format, or message,
+  the description must state it, or the task is unfair. Get their OK (or their edit) before approving. Use `--draft` only
+  if the person asks for it: it sends that material to DeepSeek through OpenRouter.
 - **The person chooses:** never pick the models, the tasks, the number of attempts, or the cap yourself. The person
   names them. A reply like "go ahead" or "yes" does not name them: ask again, with two or three concrete options.
 - **Their code:** each model's provider receives parts of the repository. Before pricing or running on the person's own
   repository, name the providers their models send code to, and leave out any the person isn't comfortable with. If a
   model has "contributor" in its name, say that its provider may use their code to improve its models. Only
   use a repository they trust: its install scripts run on their Mac.
+- **Sandbox:** model-fit's commands can't run inside a sandbox. Ask to run that one command outside it. Never suggest turning
+  off the person's sandbox or approvals; if a command can't run, give it to them to run in their own terminal.
 - **Money:** ask before `model-fit price` (it spends a little on one short attempt per paid model) and before
   `model-fit run` (show the projected cost and the cap first). The person's own tools have no per-call bill: they use
   the person's plan, so also say how many attempts will run on each of their tools (tasks times attempts), and model-fit
@@ -60,7 +63,7 @@ If it still isn't found afterwards, ask them to run `uv tool update-shell` and s
 - **Refusals stand:** if model-fit refuses an effort level, a "latest" alias, an edited plan, or a run past the cap,
   say why and ask the person. Don't work around it.
 - **Results:** show them as model-fit prints them. Don't name a winner, don't recommend a model, and don't round or
-  soften the numbers. If they ask what you think, point at the numbers and the luck line, and say the choice is theirs.
+  soften the numbers. If they ask what you think, point at the numbers and the size of the sample, and say the choice is theirs.
 
 ## Steps
 

@@ -42,16 +42,18 @@ Build tasks from the ones you pick. model-fit figures out the package manager, t
 model-fit build ~/code/your-repo 4f2a91c 8be03d7
 ```
 
-Get each task's description. If the fix links a GitHub issue opened before the fix, model-fit uses it word for word. Otherwise a cheap model drafts one from the pull request's description and the tests, never from the code change or the commit message. With no OpenRouter key, model-fit prints that same material for you or your AI tool to draft from.
+Get each task's description. If the fix links a GitHub issue opened before the fix, model-fit uses it word for word. Otherwise it prints the pull request's description and the new tests, never the code change or the commit message, for you or your AI tool to draft from. Nothing is sent anywhere.
 
 ```bash
 model-fit text ~/.model-fit/tasks/your-repo/your-repo-4f2a91c
 ```
 
-Approve it, as it is or edited:
+Say exactly what should come out when the tests check an exact value or format, because the model can't guess it. If you'd rather have DeepSeek write the draft, add `--draft`. That sends it the same material through your OpenRouter key.
+
+Save the text to a file and approve it:
 
 ```bash
-model-fit text ~/.model-fit/tasks/your-repo/your-repo-4f2a91c --approve ~/.model-fit/tasks/your-repo/your-repo-4f2a91c/text.proposed.md
+model-fit text ~/.model-fit/tasks/your-repo/your-repo-4f2a91c --approve description.md
 ```
 
 Test the tests. The old code has to fail and the real fix has to pass 3 times out of 3 (no model calls):
@@ -72,7 +74,7 @@ model-fit run --plan model-fit.plan.json
 
 Before the first attempt, model-fit checks that every task installs on your Mac, and names any that don't.
 
-If a run is interrupted or stops early, continue it. Attempts that finished aren't run or paid for again, and ones that couldn't run are tried again:
+If a run is interrupted or stops early, continue it. Attempts that finished aren't run or paid for again, and ones that couldn't run are tried again. If a task or a model's settings changed in the meantime, model-fit refuses, because the old and new attempts wouldn't be comparable:
 
 ```bash
 model-fit run --plan model-fit.plan.json --run-id <run-id> --resume

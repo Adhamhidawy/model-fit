@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 FIELDS = ("models", "tasks", "tasks_root", "attempts", "cap_usd")
+OPTIONAL = {"task_hashes"}  # each task's contents when the plan was written; plans from before 0.1.1 don't have it
 
 
 def _digest(body: dict) -> str:
@@ -17,7 +18,7 @@ def _digest(body: dict) -> str:
 
 
 def write(path: Path, models: list[str], tasks: list[str], cap_usd: float | None = 5.0, tasks_root: str = "",
-          attempts: int = 3) -> dict:
+          attempts: int = 3, task_hashes: dict | None = None) -> dict:
     models = list(models)
     if not models:
         raise ValueError("name at least one model")
@@ -30,7 +31,7 @@ def write(path: Path, models: list[str], tasks: list[str], cap_usd: float | None
     if int(attempts) < 1:
         raise ValueError("at least 1 attempt per task")
     body = {"models": models, "tasks": sorted(tasks), "tasks_root": str(tasks_root), "attempts": int(attempts),
-            "cap_usd": None if cap_usd is None else float(cap_usd)}
+            "cap_usd": None if cap_usd is None else float(cap_usd), **({"task_hashes": task_hashes} if task_hashes else {})}
     doc = {"plan": body, "sealed": {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                     "sha256": _digest(body)}}
     path = Path(path)
@@ -49,7 +50,7 @@ def read(path: Path) -> dict:
     """The plan body, after checking it was not edited since it was sealed."""
     doc = json.loads(Path(path).read_text())
     body, sealed = doc.get("plan"), doc.get("sealed") or {}
-    if body is None or set(body) != set(FIELDS):
+    if body is None or set(body) - OPTIONAL != set(FIELDS):
         raise SystemExit(f"{path}: not a model-fit plan file (write one with model-fit init)")
     if _digest(body) != sealed.get("sha256"):
         raise SystemExit(f"{path} was edited after it was sealed at {sealed.get('at')}: write a new plan "

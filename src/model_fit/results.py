@@ -3,15 +3,13 @@
 The short view is one table (attempts solved, cost, cost per solve, median time) and the few lines that change how to
 read it; --details adds exact names, tokens, calls, every task, and review flags.
 
-One neutral line says whether the gaps in solve rate are bigger than chance. The bar is about 1.4
-times the larger single-rate noise (1/sqrt(n) for n attempts), widened (Bonferroni) for the number of model pairs.
-It says how sure the numbers can be; it never says which model to use.
+One neutral line says how little a small sample can show. It gives no threshold: repeated attempts at one task are not
+independent, and the tasks are the ones a person picked. It never says which model to use.
 
 Everything is computed from the run's raw rows, so any run, old or new, can be shown the same way.
 """
 import hashlib
 import json
-import math
 import re
 import statistics
 from collections import Counter, defaultdict
@@ -26,22 +24,6 @@ FLAG_WORDS = {"suspicious_commands": "a command named hidden files or git histor
 TOKEN_KEYS = ("prompt_tokens", "cached_tokens", "completion_tokens", "reasoning_tokens")
 
 
-def z_two_sided(alpha):
-    lo, hi = 0.0, 10.0
-    for _ in range(200):
-        mid = (lo + hi) / 2
-        if 1 - math.erf(mid / math.sqrt(2)) > alpha:
-            lo = mid
-        else:
-            hi = mid
-    return mid
-
-
-def gap_threshold(n_a, n_b, m):
-    """Points a gap must exceed: 1.4 x the larger single-rate noise, widened for m comparisons."""
-    return 100 * 1.4 * max(1 / math.sqrt(n_a), 1 / math.sqrt(n_b)) * (z_two_sided(0.05 / max(m, 1)) / 1.96)
-
-
 def model_stats(rows: list, prices: dict | None = None) -> dict:
     """rows: every row of one model, scored or not."""
     scored = [r for r in rows if r.get("scored", True)]
@@ -51,18 +33,23 @@ def model_stats(rows: list, prices: dict | None = None) -> dict:
     n, s = len(scored), sum(bool(r.get("solved")) for r in scored)
     measured = bool(scored) and all(r.get("cost_billed") is not None or r.get("cost_reported") is not None for r in scored) \
         and not any("cost_unknown" in f for r in scored for f in r.get("flags", []))
-    spend = sum((r.get("cost_reported") if r.get("cost_reported") is not None else r.get("cost_billed")) or 0
-                for r in scored) if measured else None
+    # What a model cost includes the tries that failed to run: they were billed too. They never count as failures.
+    crashed = [r for r in rows if not r.get("scored", True)]
+    cost = lambda r: r.get("cost_reported") if r.get("cost_reported") is not None else r.get("cost_billed")
+    spend = sum(cost(r) or 0 for r in scored + crashed) if measured else None
+    crashed_unknown = sum(1 for r in crashed if cost(r) is None or any("cost_unknown" in f for f in r.get("flags", []))) if measured else 0
     secs = [x for x in map(_secs, scored) if x is not None]
     raised = Counter(k for r in scored for k in {k for f in r.get("flags", []) for k in f if k in FLAG_WORDS})
     est, missing, est_missing, basis = None, None, 0, None
     if not measured and scored:
         from . import estimate
-        e = [estimate.estimate(r, prices) for r in scored] if estimate.split_arm(scored[0]["arm"])[0] != "openrouter" else []
+        own = estimate.split_arm(scored[0]["arm"])[0] != "openrouter"
+        e = [estimate.estimate(r, prices) for r in scored] if own else []
         basis = next((x["basis"] for x in e if x["usd"]), None)
         got = [x["usd"] for x in e if x["usd"] is not None]
+        got_crashed = [x["usd"] for x in (estimate.estimate(r, prices) for r in crashed if own and not estimate.no_usage(r)) if x["usd"]]
         missing = next((x["missing"] for x in e if x["missing"]), None)
-        est = round(sum(got), 6) if got else None
+        est = round(sum(got + got_crashed), 6) if got else None
         est_missing = len(e) - len(got)
     return {"attempts": n, "solved": s, "rate": round(100 * s / n, 1) if n else None, "tasks": len(per_task),
             "tasks_solved_every_attempt": sum(all(v) for v in per_task.values()),
@@ -74,6 +61,7 @@ def model_stats(rows: list, prices: dict | None = None) -> dict:
             "calls": sum(r.get("n_calls") or 0 for r in scored),
             "estimate_usd": est, "estimate_missing": missing, "attempts_without_estimate": est_missing,
             "estimate_basis": basis, "changed_tests": sum(bool(r.get("tests_edited")) for r in scored),
+            "versions": sorted({str(r["cli_version"]) for r in scored if r.get("cli_version")}), "crashed_cost_unknown": crashed_unknown,
             "unscored": sum(1 for r in rows if not r.get("scored", True)), "flags": {k: raised[k] for k in FLAG_WORDS if raised[k]},
             "per_task": {t: {"solved": sum(v), "attempts": len(v)} for t, v in per_task.items()}}
 
@@ -109,16 +97,10 @@ def build(run_dir: Path) -> dict:
     disagreed = [t for t in tasks if len({c["solved"] / c["attempts"] for c in grid[t].values() if c}) > 1]
     expected = len(models) * len(tasks) * (manifest.get("attempts") or 0)
     scored = sum(s["attempts"] for s in stats.values())
-    k = len(models)
-    ns = [s["attempts"] for s in stats.values() if s["attempts"]]
-    luck = None
-    if k >= 2 and ns:
-        n, pairs = min(ns), k * (k - 1) // 2
-        luck = {"attempts_per_model": n, "pairs": pairs, "gap_points": round(gap_threshold(n, n, pairs), 1)}
     return {"run": run_dir.name, "date": (manifest.get("started_at") or "")[:10], "tasks_root": manifest.get("tasks_root"),
             "tasks": tasks, "models": models, "attempts_per_task": manifest.get("attempts"), "stats": stats,
             "expected_attempts": expected, "scored_attempts": scored, "finished": bool(final),
-            "grid": grid, "disagreed": disagreed, "luck": luck, "reconciled": final.get("reconciled_with_key_usage"),
+            "grid": grid, "disagreed": disagreed, "priced_usd": manifest.get("priced_usd") or 0, "task_content": manifest.get("task_content"), "reconciled": final.get("reconciled_with_key_usage"),
             "key_leak_check": final.get("key_leak_check"), "stopped": final.get("stopped"),
             "stop_reason": stops[-1].get("reason") if stops and final.get("stopped") else None, "no_result": no_result}
 
@@ -187,28 +169,21 @@ def task_set(r: dict) -> str:
 
 
 def quality_line(r: dict, name: dict) -> str | None:
-    """What the solve rates can and can't show, in one or two plain sentences. It never says which model to use."""
+    """What the solve rates can and can't show, in plain words. It never says which model to use, and it says nothing about
+    a run that isn't finished: missing attempts can create a gap or hide one."""
     st = {m: s for m, s in r["stats"].items() if s["attempts"]}
-    if len(st) < 2 or not r["luck"]:
+    if len(st) < 2 or r.get("scored_attempts", 0) < r.get("expected_attempts", 0):
         return None
-    rates = {m: 100 * s["solved"] / s["attempts"] for m, s in st.items()}
-    if len(set(rates.values())) == 1:
-        if r.get("scored_attempts", 0) < r.get("expected_attempts", 0):
-            return None
-        x = next(iter(rates.values()))
-        what = "Every model solved every task" if x == 100 else "No model solved any task" if x == 0 else "The models solved the same share of attempts"
+    rates = {s["solved"] / s["attempts"] for s in st.values()}
+    if len(rates) == 1:
+        x = next(iter(rates))
+        what = "Every model solved every task" if x == 1 else "No model solved any task" if x == 0 else "The models solved the same share of attempts"
         return f"{what}, so this run can't tell them apart on quality."
-    n, pairs = r["luck"]["attempts_per_model"], r["luck"]["pairs"]
-    bar = lambda a, b: gap_threshold(st[a]["attempts"], st[b]["attempts"], pairs)
-    both = [(a, b) for i, a in enumerate(st) for b in list(st)[i + 1:] if rates[a] != rates[b]]
-    big = [(a, b) for a, b in both if abs(rates[a] - rates[b]) > bar(a, b)]
-    if big:
-        s = "Bigger than luck would explain: " + "; ".join(f"the gap between {name[a]} and {name[b]}" for a, b in big) + "."
-        return s + (" The other gaps could be luck." if len(big) < len(both) else "")
-    size = r["luck"]["gap_points"]
-    if size >= 95:
-        return f"With {plural(n, 'attempt')} per model, any gap here could be luck. More tasks or attempts would show more."
-    return f"The gaps here could be luck: with {n} attempts per model, only a gap above {size:.0f} points says much."
+    t, k = len(r["tasks"]), len(r["disagreed"])
+    s = f"The models differed on {k} of {plural(t, 'task')}."
+    if t < 20:
+        return s + " That's a small sample: luck, or which tasks were picked, can cause a gap like this. More tasks would tell you more than more attempts."
+    return s + " Luck, and which tasks were picked, can still explain part of a gap."
 
 
 def not_run_lines(r: dict, name: dict) -> list:
@@ -253,6 +228,14 @@ def render(r: dict, notes: list | None = None, details: bool = False) -> str:
             lines.append(f"{name[m]}: cost unknown ({s.get('estimate_missing') or 'a model call came back without a price'}).")
         elif s["spend_usd"] is None and s.get("attempts_without_estimate"):
             lines.append(f"{name[m]}: the cost leaves out {s['attempts_without_estimate']} of {s['attempts']} attempts ({s['estimate_missing']}).")
+    for m in r["models"]:
+        s = st[m]
+        if s["crashed_cost_unknown"]:
+            lines.append(f"{name[m]}: the cost may be too low. {plural(s['crashed_cost_unknown'], 'attempt')} crashed before reporting what it cost.")
+        if len(s["versions"]) > 1:
+            lines.append(f"{name[m]}: the tool updated itself during this run ({', '.join(s['versions'])}).")
+    if r.get("priced_usd"):
+        lines.append(f"Pricing before the run also cost {money(r['priced_usd'])}.")
     if r.get("reconciled") is False:
         lines.append("OpenRouter spend did NOT match your key's usage: check manifest_final.json in the run folder.")
     differ = [x for x in r["tasks"] if x in r["disagreed"]]
@@ -278,10 +261,6 @@ def detail_lines(r: dict, name: dict) -> list:
     lines += ["", "Per task"] + table(["task", *(name[m] for m in r["models"])],
                                       [[x, *(cell(r["grid"][x][m]) for m in r["models"])] for x in r["tasks"]])
     extra = []
-    if r["luck"]:
-        L = r["luck"]
-        extra.append(f"Luck: with {plural(L['attempts_per_model'], 'attempt')} per model and {plural(L['pairs'], 'pair')} of models, a gap in solve rate "
-                     + ("of any size could be chance." if L["gap_points"] >= 100 else f"under {L['gap_points']:.0f} points could be chance."))
     for m in r["models"]:
         s = st[m]
         if s.get("estimate_basis") and s["spend_usd"] is None:

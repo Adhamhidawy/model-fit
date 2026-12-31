@@ -240,8 +240,9 @@ def cmd_chat(a):
 
 
 def cmd_text(a):
-    """Show the task text a mined task would get (the linked issue verbatim, or a cheap-model draft from the PR and the
-    test, never the fix), or approve a text the person accepted or edited."""
+    """Show the task text a mined task would get: the linked issue verbatim, or the material to draft it from (the PR's
+    description and the new tests, never the fix). Only --draft sends that material to a model. Or approve a text the
+    person accepted or edited."""
     from . import instructions
     task = Path(a.task).resolve()
     if a.approve:
@@ -258,14 +259,16 @@ def cmd_text(a):
     msg = repotask.git(Path(src), "log", "-1", "--format=%s%n%b", fix)
     l = repotask.links(msg)
     mat = instructions.material(Path(src), task, l["issues"], l["prs"])
-    if mat["kind"] != "issue" and not keys.get_key()[0]:
-        # No OpenRouter key: the AI tool driving model-fit (or the person) drafts from exactly what the cheap model would
-        # get, the PR description and the new tests, never the fix. The person still approves the text.
+    if mat["kind"] != "issue" and not a.draft:
+        # The material is part of the person's repository, so it stays here by default: the AI tool driving model-fit (or
+        # the person) drafts from it. The person still approves the text.
         m = task / "text.material.md"
         m.write_text(instructions.DRAFT_PROMPT + instructions.draft_source(mat) + "\n")
-        print("No OpenRouter key, so model-fit can't draft this text itself. Draft it from the material below (the PR")
-        print("description and the new tests, never the fix), save it to a file, show it to the person, and approve it with:")
-        print(f"  model-fit text {task} --approve <file>\n")
+        from . import registry
+        print("Draft the task text from the material below (the PR description and the new tests, never the fix), save it to a")
+        print("file, show it to the person, and approve it with:")
+        print(f"  model-fit text {task} --approve <file>")
+        print(f"Or have {registry.label(registry.cheap_model())} write it: add --draft. That sends the material below to OpenRouter.\n")
         print(m.read_text())
         return 0
     text = mat["text"] if mat["kind"] == "issue" else instructions.draft(mat)["text"]
@@ -479,8 +482,9 @@ def main(argv=None):
     s.add_argument("--out", help="where to write the page (default: the run folder)")
     s.add_argument("--open", action="store_true", help="open the page in the default browser")
     s.set_defaults(fn=cmd_review)
-    s = sub.add_parser("text", help="propose a mined task's text (linked issue, or a draft never shown the fix), or approve one")
+    s = sub.add_parser("text", help="show what to write a mined task's text from (its linked issue, or the PR and tests), or approve the text")
     s.add_argument("task")
+    s.add_argument("--draft", action="store_true", help="have DeepSeek write the text through your OpenRouter key; this sends it the PR description and the new tests")
     s.add_argument("--approve", help="a file with the approved text, or - for stdin")
     s.add_argument("--source")
     s.add_argument("--kind")

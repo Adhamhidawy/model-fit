@@ -80,6 +80,8 @@ def gate(task: Path, attempts: int = 3, concurrency: int = 3, log=print) -> dict
     if unscored:
         problems.append(f"{len(unscored)} grader or infrastructure error(s): run the gate again")
     record["seal"] = sealed
+    from .review import GATED, content_hash
+    record["content"] = content_hash(task, GATED)
     record["admitted"] = not problems
     record["problems"] = problems
     (task / "gate.json").write_text(json.dumps(record, indent=2) + "\n")
