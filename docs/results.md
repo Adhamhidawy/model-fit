@@ -36,6 +36,22 @@ model-fit review <run-id> --labels ~/Downloads/labels-<run-id>.json
 
 Reviews are tied to each task's exact content, so rerunning the same tasks needs no new review. `--details` always says what hasn't been reviewed. A task you mark broken still counts; to drop it, write a new plan without it and run again.
 
+## Another example
+
+Two tasks from the demo pack, Claude Opus 5.5 at high effort against DeepSeek V4.1 Flash 1214 at max. Both solved both tasks, and DeepSeek cost about 19 times less ($0.0230 against $0.4313):
+
+```
+demo pack: 2 tasks, 1 attempt each
+
+  model                                        solved   cost    per solve   time
+  Opus 5.5, high (OpenRouter)                  2 of 2   $0.43   $0.22       55 s
+  DeepSeek V4.1 Flash 1214, max (OpenRouter)   2 of 2   $0.02   $0.01       65 s
+
+Every model solved every task, so this run can't tell them apart on quality.
+
+More: model-fit results run-20261221-134327 --details
+```
+
 ## What each run saves
 
 Everything stays in `~/.model-fit/runs/<run-id>/`:
