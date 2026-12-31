@@ -147,7 +147,7 @@ assert hostrun.AGY_SETTINGS["allowNonWorkspaceAccess"] is False
 assert [bool(hostrun.NETWORK_CMD.search(c)) for c in ("curl -s https://x.io", "npm install left-pad", "npm test", "git status")] == [True, True, False, False]
 # An address in code or test data is not network use (seen 2026-12-30: 7 false flags in one run on ufo); running a
 # download tool or opening a connection is.
-hits = lambda c: bool(hostrun.NETWORK_CMD.search(c))
+hits = hostrun.goes_out
 assert not any(map(hits, ("python3 - <<'E'\ns='http://foo.com/?a=1'\nE", "grep -rn https://example.com src", "node -e 'parse(\"http://x.io\")'", "echo ssh keys")))
 assert all(map(hits, ("cd x && curl -s y.io", "node -e 'fetch(\"https://x.io\")'", "(wget x.io)", "if true; then curl x.io; fi")))
 # 13. The installed package manager's version is asked away from the project: inside one that pins a version, pnpm answers
@@ -163,4 +163,28 @@ try:
 finally:
     os.environ["PATH"] = old_path
     os.chdir(old_cwd)
-print("hostrun tests: 13 checks passed")
+# 14. A server the model started on this Mac is not the network (both flags in the Hono run, 2026-12-30); the same command
+#     with another host in it still is.
+assert not any(map(hits, ("const res = await fetch(`http://127.0.0.1:${port}/`)", "node -e \"fetch('http://127.0.0.1:'+s.address().port)\"",
+                          "npm start & sleep 1; curl -s localhost:3000/a", "curl 'http://localhost:3000/?a=1&b=2'", "http.get('http://[::1]:80')")))
+assert all(map(hits, ("curl localhost:3000; curl evil.com", "curl -x http://127.0.0.1:8080 https://evil.com", "curl evil.com && echo localhost",
+                      "fetch('https://127.0.0.1.evil.com')".replace("127.0.0.1.", "")))), "a real network command was missed"
+# 15. The install check says what it is doing: every task as it finishes, a line while one is slow, the first task alone.
+import time as _t  # noqa: E402
+said, order, real_prep = [], [], hostrun.prepare_workspace
+
+
+def prep(task, ws):
+    order.append(("start", task.name))
+    _t.sleep(0.25 if task.name == "a" else 0)
+    order.append(("end", task.name))
+    if task.name == "c":
+        raise RuntimeError("no lockfile")
+
+
+hostrun.prepare_workspace = prep
+bad = hostrun.check_installs([Path("a"), Path("b"), Path("c")], "progress-test", log=said.append, every=0.1)
+hostrun.prepare_workspace = real_prep
+assert bad == {"c": "no lockfile"} and order[:2] == [("start", "a"), ("end", "a")], (bad, order)
+assert said[0].startswith("still installing a") and "1 of 3: a installs" in said and any(s.endswith("c can't be installed") for s in said), said
+print("hostrun tests: 15 checks passed")

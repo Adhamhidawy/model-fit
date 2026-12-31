@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import tomllib
 from pathlib import Path
 
@@ -150,9 +150,10 @@ def prepare_workspace(task_dir: Path, ws: Path) -> str:
     return base
 
 
-def check_installs(tasks: list, run_id: str, workers: int = 4) -> dict:
+def check_installs(tasks: list, run_id: str, workers: int = 4, log=lambda line: None, every: float = 30) -> dict:
     """{task name: why} for every task whose dependencies can't be installed on this Mac. Free, and done before the first
-    attempt, so a broken install is found before any model has worked on anything."""
+    attempt, so a broken install is found before any model has worked on anything. The first task goes alone: it
+    downloads the package manager and most packages, and the others then find them on disk."""
     def one(task):
         ws = workspace_dir(run_id, f"check-{task.name}")
         try:
@@ -162,8 +163,21 @@ def check_installs(tasks: list, run_id: str, workers: int = 4) -> dict:
         finally:
             remove_workspace(ws)
         return None
+    bad, done, began = {}, 0, time.time()
     with ThreadPoolExecutor(workers) as pool:
-        return dict(x for x in pool.map(one, tasks) if x)
+        for group in (tasks[:1], tasks[1:]):
+            waiting = {pool.submit(one, t): t.name for t in group}
+            while waiting:
+                finished, _ = wait(list(waiting), timeout=every, return_when=FIRST_COMPLETED)
+                if not finished:
+                    log(f"still installing {', '.join(sorted(waiting.values()))} ({(time.time() - began) / 60:.1f} min so far)")
+                for f in finished:
+                    name, failed = waiting.pop(f), f.result()
+                    done += 1
+                    log(f"{done} of {len(tasks)}: {name} " + ("can't be installed" if failed else "installs"))
+                    if failed:
+                        bad[name] = failed[1]
+    return bad
 
 
 def git_copy(ws: Path) -> Path:
@@ -385,7 +399,7 @@ def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> 
                 exit_code=code, timed_out=timed_out, agent_seconds=seconds,
                 cli_version=subprocess.run([cmd[0], "--version"], capture_output=True, text=True, env=env).stdout.strip()[:80],
                 outside_paths=outside_paths(meta["commands"], ws),
-                network_commands=[c[:200] for c in meta["commands"] if NETWORK_CMD.search(c or "")][:10])
+                network_commands=[c[:200] for c in meta["commands"] if goes_out(c or "")][:10])
     if spec["harness"] == "claude-code" and meta.get("tools_available") is not None:
         meta["extra_tools"] = sorted(set(meta["tools_available"]) - set(ALLOWED_CLAUDE_TOOLS))
     elif h in ("opencode", "agy"):
@@ -406,6 +420,20 @@ def run_agent(spec, ws: Path, prompt: str, host_dir: Path, timeout_s: float) -> 
 NETWORK_CMD = re.compile(r"(?:^|[;&|(`\n]|\b(?:then|do|else|xargs|exec|sudo|time|env)\s)\s*(?:curl|wget|nc|ncat|ssh|scp|rsync)\s|"
                          r"\bgit\s+(clone|fetch|pull|push)\b|\b(npm|pnpm|yarn)\s+(install|i|add)\b|\bpip3?\s+install\b|"
                          r"\bfetch\(\s*[`'\"]https?://|\bhttps?\.(?:get|request)\(|\burlopen\(|\brequests\.(?:get|post|put)\(")
+THIS_MAC = re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b|\[::1\]")
+OTHER_HOST = re.compile(r"https?://(?!localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b|\[::1\])")
+
+
+def goes_out(command: str) -> bool:
+    """Whether a command reaches past this Mac. Talking to a test server the model started here is not the network (seen
+    2026-12-30: both flags in a run on Hono were calls to 127.0.0.1)."""
+    for m in NETWORK_CMD.finditer(command):
+        part = re.split(r"[;|\n]|&&", command[m.start():].lstrip(";&|(`\n "), maxsplit=1)[0]
+        if not THIS_MAC.search(part) or OTHER_HOST.search(part):
+            return True
+    return False
+
+
 RISKY_TOOL = re.compile(r"web|url|browser|fetch|mcp|subagent|search_marketplace|send_message|schedule", re.I)
 
 

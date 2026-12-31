@@ -220,7 +220,7 @@ assert len(rows("t14", "results.jsonl")) == 12 and not fin["stopped"], fin
 # 15. A task that can't be installed on this Mac stops the run before any attempt, and says which and why.
 own = TMP / "home-arms"
 runner.is_host_arm, real = (lambda arm: True), runner.is_host_arm
-runner.hostrun.check_installs = lambda tasks, run_id: {tasks[0].name: "pnpm said no"}
+runner.hostrun.check_installs = lambda tasks, run_id, log: {tasks[0].name: "pnpm said no"}
 calls = {"n": 0}
 runner.run_one = counting
 try:

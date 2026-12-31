@@ -248,8 +248,9 @@ def main(argv):
 
     host_arms = [arm for arm in arms if is_host_arm(arm)]
     if host_arms:
-        print(f"[{run_id}] checking that {len(tasks)} task{'s' * (len(tasks) != 1)} can be installed on this Mac (free)", file=sys.stderr, flush=True)
-        bad = hostrun.check_installs([STATE["tasks_root"] / t for t in tasks], run_id)
+        print(f"[{run_id}] checking that {len(tasks)} task{'s' * (len(tasks) != 1)} can be installed on this Mac (free; the first time can take a few minutes)", file=sys.stderr, flush=True)
+        bad = hostrun.check_installs([STATE["tasks_root"] / t for t in tasks], run_id,
+                                     log=lambda line: print(f"[{run_id}] {line}", file=sys.stderr, flush=True))
         if bad:
             raise SystemExit("No attempt was started, because these tasks can't be installed on this Mac:\n"
                              + "\n".join(f"  {t}: {why}" for t, why in bad.items())
